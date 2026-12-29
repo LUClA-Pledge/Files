@@ -14,6 +14,8 @@
     <bool name="pref_default_value_file_list_persistent_drawer_open">true</bool>
     <string name="pref_key_file_list_show_hidden_files">key_file_list_show_hidden_files</string>
     <bool name="pref_default_value_file_list_show_hidden_files">false</bool>
+    <string name="pref_key_file_list_hide_system_folders">key_file_list_hide_system_folders</string>
+    <bool name="pref_default_value_file_list_hide_system_folders">false</bool>
     <string name="pref_key_file_list_view_type">key_file_list_view_type</string>
     <string name="pref_default_value_file_list_view_type">0</string>
     <string name="pref_key_file_list_sort_options">key_file_list_sort_options</string>
@@ -36,8 +38,8 @@
     <bool name="pref_default_value_ftp_server_writable">true</bool>
 
     <string name="pref_key_theme_color">key_theme_color</string>
-    <!-- Index of ThemeColor.MATERIAL_RED. -->
-    <string name="pref_default_value_theme_color">1</string>
+    <!-- Index of ThemeColor.DYNAMIC (Material You dynamic color on Android 12+, toggleable in settings). -->
+    <string name="pref_default_value_theme_color">20</string>
     <string name="pref_key_apply_theme_color_to_launcher_icon">key_apply_theme_color_to_launcher_icon</string>
     <bool name="pref_default_value_apply_theme_color_to_launcher_icon">false</bool>
     <string name="pref_key_launcher_icon_color">key_launcher_icon_color</string>
@@ -48,7 +50,8 @@
     <string name="pref_key_black_night_mode">key_black_night_mode</string>
     <bool name="pref_default_value_black_night_mode">false</bool>
     <string name="pref_key_neutral_app_bar">key_neutral_app_bar</string>
-    <string name="pref_default_value_neutral_app_bar">0</string>
+    <!-- Index of NeutralAppBar.ALWAYS (MaterialFiles clean neutral app bar). -->
+    <string name="pref_default_value_neutral_app_bar">3</string>
     <string name="pref_key_file_list_animation">key_file_list_animation</string>
     <bool name="pref_default_value_file_list_animation">true</bool>
     <string name="pref_key_double_back_to_exit">key_double_back_to_exit</string>
@@ -56,7 +59,7 @@
     <string name="pref_key_breadcrumb_keep_visited_subdirectories">key_breadcrumb_keep_visited_subdirectories</string>
     <bool name="pref_default_value_breadcrumb_keep_visited_subdirectories">true</bool>
     <string name="pref_key_edge_to_edge">key_edge_to_edge</string>
-    <bool name="pref_default_value_edge_to_edge">false</bool>
+    <bool name="pref_default_value_edge_to_edge">true</bool>
     <string name="pref_key_file_name_ellipsize">key_file_name_ellipsize</string>
     <string name="pref_default_value_file_name_ellipsize">1</string>
     <string name="pref_key_standard_directory_settings">key_standard_directories</string>
@@ -69,6 +72,8 @@
     <string name="pref_key_bookmark_directories">key_bookmark_directories</string>
     <string name="pref_key_storage_volume_customizations">key_storage_volume_customizations</string>
     <string name="pref_key_file_open_default_apps">key_file_open_default_apps</string>
+    <string name="pref_key_prefer_built_in_viewers">key_prefer_built_in_viewers</string>
+    <bool name="pref_default_value_prefer_built_in_viewers">true</bool>
     <string name="pref_key_root_strategy">key_root_strategy</string>
     <string name="pref_default_value_root_strategy">1</string>
     <string name="pref_key_archive_file_name_encoding">key_archive_file_name_encoding</string>
@@ -79,6 +84,41 @@
     <bool name="pref_default_value_show_pdf_thumbnail_pre_28">false</bool>
     <string name="pref_key_read_remote_files_for_thumbnail">key_read_remote_files_for_thumbnail</string>
     <bool name="pref_default_value_read_remote_files_for_thumbnail">true</bool>
+    <string name="pref_key_remote_directory_cache_enabled">key_remote_directory_cache_enabled</string>
+    <bool name="pref_default_value_remote_directory_cache_enabled">true</bool>
+    <string name="pref_key_remote_directory_open_mode">key_remote_directory_open_mode</string>
+    <!-- Index of RemoteDirectoryOpenMode.WAIT_300MS. -->
+    <string name="pref_default_value_remote_directory_open_mode">1</string>
+    <string name="pref_key_remote_directory_preload_custom_ms">key_remote_directory_preload_custom_ms</string>
+    <integer name="pref_default_value_remote_directory_preload_custom_ms">500</integer>
+    <string name="pref_key_viewer_cache_max_mb">key_viewer_cache_max_mb</string>
+    <integer name="pref_default_value_viewer_cache_max_mb">512</integer>
+    <string name="pref_key_html_viewer_fullscreen">key_html_viewer_fullscreen</string>
+    <bool name="pref_default_value_html_viewer_fullscreen">true</bool>
+    <string name="pref_key_video_auto_play">key_video_auto_play</string>
+    <bool name="pref_default_value_video_auto_play">true</bool>
+    <string name="pref_key_pdf_night_mode">key_pdf_night_mode</string>
+    <!-- Index of PdfNightMode.OFF. -->
+    <string name="pref_default_value_pdf_night_mode">0</string>
+    <string name="pref_key_remote_storage_quota_enabled">key_remote_storage_quota_enabled</string>
+    <bool name="pref_default_value_remote_storage_quota_enabled">true</bool>
+    <string name="pref_key_remote_storage_quota_disabled_ids">key_remote_storage_quota_disabled_ids</string>
+    <string-array name="pref_default_value_remote_storage_quota_disabled_ids" />
+    <string name="pref_key_remote_storage_quota_paths">key_remote_storage_quota_paths</string>
+    <string-array name="pref_default_value_remote_storage_quota_paths" />
+    <string name="pref_key_remote_storage_quota_display_mode">key_remote_storage_quota_display_mode</string>
+    <!-- Index of RemoteStorageQuotaDisplayMode.SEPARATE_LINES. -->
+    <string name="pref_default_value_remote_storage_quota_display_mode">0</string>
+    <string name="pref_key_remote_storage_quota_indicator_enabled">key_remote_storage_quota_indicator_enabled</string>
+    <bool name="pref_default_value_remote_storage_quota_indicator_enabled">false</bool>
+    <string name="pref_key_remote_storage_quota_indicator_style">key_remote_storage_quota_indicator_style</string>
+    <!-- Index of RemoteStorageQuotaIndicatorStyle.LINEAR_BAR. -->
+    <string name="pref_default_value_remote_storage_quota_indicator_style">0</string>
+
+    <string name="pref_key_sidebar_hidden_storage_ids">key_sidebar_hidden_storage_ids</string>
+    <string-array name="pref_default_value_sidebar_hidden_storage_ids" />
+    <string name="pref_key_file_list_grid_columns">key_file_list_grid_columns</string>
+    <integer name="pref_default_value_file_list_grid_columns">0</integer>
 
     <string name="pref_key_onboarding_completed">key_onboarding_completed</string>
     <bool name="pref_default_value_onboarding_completed">false</bool>

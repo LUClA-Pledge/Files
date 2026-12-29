@@ -24,6 +24,7 @@ import me.zhanghai.android.files.R
 import me.zhanghai.android.files.app.Destination
 import me.zhanghai.android.files.app.LocalNavigator
 import me.zhanghai.android.files.file.asExternalStorageUri
+import me.zhanghai.android.files.provider.clouddrive.CloudDriveType
 import me.zhanghai.android.files.provider.document.resolver.ExternalStorageProviderHacks
 
 @Parcelize
@@ -55,7 +56,13 @@ private val STORAGE_TYPES = listOfNotNull(
     R.string.storage_add_storage_ftp_server to EditFtpServerDestination(),
     R.string.storage_add_storage_sftp_server to EditSftpServerDestination(),
     R.string.storage_add_storage_smb_server to AddLanSmbServerDestination,
-    R.string.storage_add_storage_webdav_server to EditWebDavServerDestination()
+    R.string.storage_add_storage_webdav_server to EditWebDavServerDestination(),
+    R.string.storage_add_storage_s3_server to EditS3ServerDestination(),
+    R.string.storage_add_storage_google_drive to EditGoogleDriveDestination(),
+    R.string.storage_add_storage_quark_drive to EditCloudDriveDestination(CloudDriveType.QUARK),
+    R.string.storage_add_storage_pan123_drive to EditCloudDriveDestination(CloudDriveType.PAN123),
+    R.string.storage_add_storage_uc_drive to EditCloudDriveDestination(CloudDriveType.UC),
+    R.string.storage_add_storage_guangya_drive to EditCloudDriveDestination(CloudDriveType.GUANGYA)
 )
 
 @Composable

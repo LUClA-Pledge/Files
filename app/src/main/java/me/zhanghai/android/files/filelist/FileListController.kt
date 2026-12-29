@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
@@ -49,10 +50,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.parcelize.Parcelize
 import me.zhanghai.android.files.R
 import me.zhanghai.android.files.app.application
 import me.zhanghai.android.files.app.clipboardManager
+import me.zhanghai.android.files.category.FileCategory
 import me.zhanghai.android.files.compat.checkSelfPermissionCompat
 import me.zhanghai.android.files.file.FileItem
 import me.zhanghai.android.files.file.MimeType
@@ -63,13 +66,45 @@ import me.zhanghai.android.files.file.externalStorageTreeUriOrNull
 import me.zhanghai.android.files.file.fileProviderUri
 import me.zhanghai.android.files.file.isApk
 import me.zhanghai.android.files.file.isAudio
+import me.zhanghai.android.files.file.isCertificate
+import me.zhanghai.android.files.file.isComicArchive
+import me.zhanghai.android.files.file.isCsvOrTsv
+import me.zhanghai.android.files.file.isDocx
+import me.zhanghai.android.files.file.isEml
+import me.zhanghai.android.files.file.isEpub
+import me.zhanghai.android.files.file.isFont
+import me.zhanghai.android.files.file.isHtml
+import me.zhanghai.android.files.file.isIcalendar
 import me.zhanghai.android.files.file.isImage
+import me.zhanghai.android.files.file.isIpynb
+import me.zhanghai.android.files.file.isLegacyDoc
+import me.zhanghai.android.files.file.isLegacyPpt
+import me.zhanghai.android.files.file.isLegacyXls
+import me.zhanghai.android.files.file.isMarkdown
+import me.zhanghai.android.files.file.isMhtml
+import me.zhanghai.android.files.file.isMobiOrAzw3
+import me.zhanghai.android.files.file.isOdp
+import me.zhanghai.android.files.file.isOds
+import me.zhanghai.android.files.file.isOdt
+import me.zhanghai.android.files.file.isOfd
+import me.zhanghai.android.files.file.isPdf
+import me.zhanghai.android.files.file.isPptx
+import me.zhanghai.android.files.file.isRtf
+import me.zhanghai.android.files.file.isSqliteDatabase
+import me.zhanghai.android.files.file.isTextOrCode
+import me.zhanghai.android.files.file.isTorrent
+import me.zhanghai.android.files.file.isVcard
+import me.zhanghai.android.files.file.isVideo
+import me.zhanghai.android.files.file.isXlsx
+import me.zhanghai.android.files.file.isXmind
 import me.zhanghai.android.files.file.treeDocumentUri
 import me.zhanghai.android.files.filejob.FileJobService
 import me.zhanghai.android.files.music.MusicPlayerActivity
 import me.zhanghai.android.files.navigation.BookmarkDirectories
 import me.zhanghai.android.files.navigation.BookmarkDirectory
 import me.zhanghai.android.files.provider.archive.isArchivePath
+import me.zhanghai.android.files.provider.common.isEncrypted
+import me.zhanghai.android.files.provider.common.newInputStream
 import me.zhanghai.android.files.provider.common.newOutputStream
 import me.zhanghai.android.files.provider.linux.isLinuxPath
 import me.zhanghai.android.files.settings.FileOpenAppCategory
@@ -93,8 +128,21 @@ import me.zhanghai.android.files.util.showToast
 import me.zhanghai.android.files.util.startActivitySafe
 import me.zhanghai.android.files.util.supportsExternalStorageManager
 import me.zhanghai.android.files.util.withChooser
+import me.zhanghai.android.files.viewer.comic.ComicViewerActivity
+import me.zhanghai.android.files.viewer.database.DatabaseViewerActivity
+import me.zhanghai.android.files.viewer.document.DocxViewerActivity
+import me.zhanghai.android.files.viewer.epub.EpubViewerActivity
+import me.zhanghai.android.files.viewer.font.FontViewerActivity
+import me.zhanghai.android.files.viewer.hex.HexViewerActivity
 import me.zhanghai.android.files.viewer.image.ImageViewerActivity
+import me.zhanghai.android.files.viewer.info.StructuredInfoViewerActivity
+import me.zhanghai.android.files.viewer.pdf.PdfViewerActivity
+import me.zhanghai.android.files.viewer.presentation.PresentationViewerActivity
 import me.zhanghai.android.files.viewer.saveas.SaveAsActivity
+import me.zhanghai.android.files.viewer.table.TableViewerActivity
+import me.zhanghai.android.files.viewer.text.TextEditorActivity
+import me.zhanghai.android.files.viewer.video.VideoPlayerActivity
+import me.zhanghai.android.files.viewer.web.WebViewerActivity
 
 /**
  * What the file list does, for the lifetime of its activity: opening, picking and acting on files,
@@ -120,6 +168,17 @@ class FileListController(
 
     // The folder that the scroll position of the list is for.
     private var scrolledPath = viewModel.currentPath
+
+    var pendingLocatePath: Path? by mutableStateOf(null)
+    var locateRequestId by mutableIntStateOf(0)
+        private set
+    var highlightedPath: Path? by mutableStateOf(null)
+    var closeDrawerRequestId by mutableIntStateOf(0)
+        private set
+
+    fun requestCloseDrawer() {
+        closeDrawerRequestId++
+    }
 
     var dialog: FileListDialog? by mutableStateOf(null)
 
@@ -177,6 +236,26 @@ class FileListController(
         viewModel.navigateTo(state, path)
     }
 
+    fun navigateToAndLocate(directory: Path, targetFile: Path) {
+        requestCloseDrawer()
+        highlightedPath = null
+        pendingLocatePath = targetFile
+        locateRequestId++
+        val wasSearching = viewModel.searchState.isSearching
+        if (currentPath == directory) {
+            if (wasSearching) {
+                collapseSearch()
+            }
+        } else {
+            navigateTo(directory)
+        }
+    }
+
+    override fun locateFileInFolder(file: FileItem) {
+        val parent = file.path.parent ?: return
+        navigateToAndLocate(parent, file.path)
+    }
+
     fun navigateToRoot(path: Path) {
         collapseSearch()
         viewModel.resetTo(path)
@@ -192,6 +271,10 @@ class FileListController(
      * top of a newly opened folder.
      */
     suspend fun updateScrollState() {
+        if (pendingLocatePath != null) {
+            scrolledPath = currentPath
+            return
+        }
         val state = viewModel.pendingState as? FileListScrollState
         if (state != null) {
             gridState.scrollToItem(state.index, state.offset)
@@ -207,6 +290,71 @@ class FileListController(
 
     fun newTask() {
         openInNewTask(currentPath)
+    }
+
+    fun newTab() {
+        openInNewTab(Settings.FILE_LIST_DEFAULT_DIRECTORY.value)
+    }
+
+    fun openInNewTab(path: Path) {
+        collapseSearch()
+        viewModel.openPathInNewTab(
+            path,
+            gridState.firstVisibleItemIndex,
+            gridState.firstVisibleItemScrollOffset
+        )
+    }
+
+    fun openCategory(category: FileCategory) {
+        collapseSearch()
+        viewModel.openCategory(category)
+    }
+
+    fun openCategoryInNewTab(category: FileCategory) {
+        collapseSearch()
+        val created = viewModel.openCategoryInNewTab(
+            category,
+            gridState.firstVisibleItemIndex,
+            gridState.firstVisibleItemScrollOffset
+        )
+        val label = activity.getString(category.titleRes)
+        activity.showToast(
+            activity.getString(
+                if (created) {
+                    R.string.file_list_tabs_opened_toast_format
+                } else {
+                    R.string.file_list_tabs_switched_existing_toast_format
+                },
+                label
+            )
+        )
+    }
+
+    fun switchTab(tabId: Long) {
+        collapseSearch()
+        viewModel.switchTab(
+            tabId,
+            gridState.firstVisibleItemIndex,
+            gridState.firstVisibleItemScrollOffset
+        )
+    }
+
+    fun closeTab(tabId: Long) {
+        viewModel.closeTab(
+            tabId,
+            gridState.firstVisibleItemIndex,
+            gridState.firstVisibleItemScrollOffset
+        )
+    }
+
+    fun closeOtherTabs() {
+        viewModel.closeOtherTabs()
+    }
+
+    override fun openFileInNewTab(file: FileItem) {
+        if (file.isListable) {
+            openInNewTab(file.listablePath)
+        }
     }
 
     fun openInNewTask(path: Path) {
@@ -240,8 +388,11 @@ class FileListController(
         Terminal.open(currentPath.toFile().path, activity)
     }
 
-    fun addCurrentDirectoryBookmark() {
-        addBookmark(currentPath)
+    fun isCurrentDirectoryBookmarked(bookmarks: List<BookmarkDirectory>): Boolean =
+        bookmarks.any { it.path == currentPath }
+
+    fun toggleCurrentDirectoryBookmark() {
+        toggleBookmark(currentPath)
     }
 
     fun createCurrentDirectoryShortcut() {
@@ -323,7 +474,7 @@ class FileListController(
         viewModel.clearSelectedFiles()
     }
 
-    private fun openFile(file: FileItem) {
+    internal fun openFile(file: FileItem) {
         val pickOptions = viewModel.pickOptions
         if (pickOptions != null) {
             if (file.attributes.isDirectory) {
@@ -341,6 +492,12 @@ class FileListController(
         }
         if (file.mimeType.isApk) {
             openApk(file)
+            return
+        }
+        if (file.mimeType.isComicArchive && Settings.PREFER_BUILT_IN_VIEWERS.value &&
+            FileOpenDefaultApps.getPackage(FileOpenAppCategory.COMIC) == null
+        ) {
+            openFileWithIntent(file, false)
             return
         }
         if (file.isListable) {
@@ -379,10 +536,17 @@ class FileListController(
         openFileWithIntent(file, true)
     }
 
+    override fun openFileAsHex(file: FileItem) {
+        val intent = HexViewerActivity::class.createIntent().apply {
+            extraPath = file.path
+        }
+        activity.startActivitySafe(intent)
+    }
+
     private fun openFileWithIntent(file: FileItem, withChooser: Boolean) {
         val path = file.path
         val mimeType = file.mimeType
-        if (path.isArchivePath) {
+        if (path.isArchivePath && !canOpenArchiveEntryDirectly(file, mimeType, withChooser)) {
             FileJobService.open(path, mimeType, withChooser, activity)
             return
         }
@@ -407,24 +571,125 @@ class FileListController(
                     it
                 }
             }
+        if (!withChooser && intent.component == null &&
+            activity.packageManager.queryIntentActivities(intent, 0)
+                .none { it.activityInfo.name != SaveAsActivity::class.java.name }
+        ) {
+            openUnknownFileBySniffing(file)
+            return
+        }
         activity.startActivitySafe(intent)
     }
 
+    private fun openUnknownFileBySniffing(file: FileItem) {
+        activity.lifecycleScope.launch {
+            val isText = withContext(Dispatchers.IO) {
+                sniffIsLikelyTextFile(file.path)
+            }
+            if (isText) {
+                val textIntent = TextEditorActivity::class.createIntent().apply {
+                    extraPath = file.path
+                }
+                activity.startActivitySafe(textIntent)
+            } else {
+                openFileAsHex(file)
+            }
+        }
+    }
+
+    private fun sniffIsLikelyTextFile(path: Path): Boolean {
+        val sample = runCatching {
+            path.newInputStream().use { input ->
+                val buffer = ByteArray(TEXT_SNIFF_SAMPLE_BYTES)
+                var offset = 0
+                while (offset < buffer.size) {
+                    val read = input.read(buffer, offset, buffer.size - offset)
+                    if (read == -1) break
+                    offset += read
+                }
+                buffer.copyOf(offset)
+            }
+        }.getOrNull() ?: return false
+        if (sample.isEmpty()) return true
+        // UTF-8 / UTF-16 / UTF-32 BOM
+        if ((sample.size >= 3 && sample[0] == 0xEF.toByte() && sample[1] == 0xBB.toByte() &&
+                sample[2] == 0xBF.toByte()) ||
+            (sample.size >= 2 && ((sample[0] == 0xFF.toByte() && sample[1] == 0xFE.toByte()) ||
+                (sample[0] == 0xFE.toByte() && sample[1] == 0xFF.toByte())))
+        ) {
+            return true
+        }
+        var controlCount = 0
+        for (byte in sample) {
+            val unsigned = byte.toInt() and 0xFF
+            if (unsigned == 0) {
+                return false
+            }
+            val isAllowedControl = unsigned == 0x09 || unsigned == 0x0A || unsigned == 0x0D ||
+                unsigned == 0x0C || unsigned == 0x1B
+            if ((unsigned < 0x20 && !isAllowedControl) || unsigned == 0x7F) {
+                controlCount++
+            }
+        }
+        return controlCount * 20 <= sample.size // < 5% control bytes
+    }
+
+    /**
+     * Allows non-encrypted files inside archives to open directly in our built-in viewers
+     * (with sibling image swipe gallery and LRU disk caching) instead of routing through the
+     * background extraction service. Encrypted entries, audio, nested comic archives, external
+     * default apps, and explicit chooser requests still use [FileJobService.open].
+     */
+    private fun canOpenArchiveEntryDirectly(
+        file: FileItem,
+        mimeType: MimeType,
+        withChooser: Boolean
+    ): Boolean {
+        if (withChooser || file.attributes.isEncrypted()) {
+            return false
+        }
+        val category = FileOpenAppCategory.forMimeType(mimeType)
+        val externalPackage = category?.let { FileOpenDefaultApps.getPackage(it) }
+        if (externalPackage != null && externalPackage != activity.packageName) {
+            return false
+        }
+        if (!Settings.PREFER_BUILT_IN_VIEWERS.value) {
+            return false
+        }
+        val viewerClass = resolveBuiltInViewerClass(mimeType) ?: return false
+        // Audio playback runs in MediaSessionService and nested comic archives extract cleaner via FileJob.
+        return viewerClass != MusicPlayerActivity::class.java &&
+            viewerClass != ComicViewerActivity::class.java
+    }
+
     // If the user picked a default app for this file's category (Settings > Default apps), open it
-    // directly with that app instead of asking, but only when the app can actually handle the
-    // file, otherwise fall back to the normal handling.
+    // directly with that app; otherwise, when PREFER_BUILT_IN_VIEWERS is enabled, route directly to
+    // the matching built-in viewer so files open immediately without a system chooser prompt.
     private fun applyDefaultAppPackage(intent: Intent, mimeType: MimeType) {
-        val category = FileOpenAppCategory.forMimeType(mimeType) ?: return
-        val packageName = FileOpenDefaultApps.getPackage(category) ?: return
-        val activityNames = activity.packageManager
-            .queryIntentActivities(Intent(intent).setPackage(packageName), 0)
-            .map { it.activityInfo.name }
-            // Saving as another file isn't opening it, and would make the user choose.
-            .filter { it != SaveAsActivity::class.java.name }
-        when (activityNames.size) {
-            0 -> {}
-            1 -> intent.component = ComponentName(packageName, activityNames.single())
-            else -> intent.setPackage(packageName)
+        val category = FileOpenAppCategory.forMimeType(mimeType)
+        val packageName = category?.let { FileOpenDefaultApps.getPackage(it) }
+        if (packageName != null) {
+            val activityNames = activity.packageManager
+                .queryIntentActivities(Intent(intent).setPackage(packageName), 0)
+                .map { it.activityInfo.name }
+                // Saving as another file isn't opening it, and would make the user choose.
+                .filter { it != SaveAsActivity::class.java.name }
+            when (activityNames.size) {
+                0 -> {}
+                1 -> {
+                    intent.component = ComponentName(packageName, activityNames.single())
+                    return
+                }
+                else -> {
+                    intent.setPackage(packageName)
+                    return
+                }
+            }
+        }
+        if (Settings.PREFER_BUILT_IN_VIEWERS.value) {
+            resolveBuiltInViewerClass(mimeType)?.let { viewerClass ->
+                intent.component = ComponentName(activity.packageName, viewerClass.name)
+            }
         }
     }
 
@@ -464,6 +729,32 @@ class FileListController(
 
     override fun copyFile(file: FileItem) {
         copyFiles(fileItemSetOf(file))
+    }
+
+    override fun showCopyToStorageDialog(file: FileItem) {
+        showCopyToStorageDialog(fileItemSetOf(file))
+    }
+
+    fun showCopyToStorageDialog(files: FileItemSet) {
+        dialog = FileListDialog.TransferToStorage(files, isCopy = true)
+    }
+
+    override fun showMoveToStorageDialog(file: FileItem) {
+        showMoveToStorageDialog(fileItemSetOf(file))
+    }
+
+    fun showMoveToStorageDialog(files: FileItemSet) {
+        dialog = FileListDialog.TransferToStorage(files, isCopy = false)
+    }
+
+    fun transferFilesToDirectory(files: FileItemSet, targetDirectory: Path, isCopy: Boolean) {
+        val paths = makePathListForJob(files)
+        if (isCopy) {
+            FileJobService.copy(paths, targetDirectory, activity)
+        } else {
+            FileJobService.move(paths, targetDirectory, activity)
+        }
+        viewModel.selectFiles(files, false)
     }
 
     fun copyFiles(files: FileItemSet) {
@@ -537,13 +828,17 @@ class FileListController(
         copyPath(file.path)
     }
 
-    override fun addBookmark(file: FileItem) {
-        addBookmark(file.path)
+    override fun toggleBookmark(file: FileItem) {
+        toggleBookmark(file.path)
     }
 
-    private fun addBookmark(path: Path) {
-        BookmarkDirectories.add(BookmarkDirectory(null, path))
-        activity.showToast(R.string.file_add_bookmark_success)
+    private fun toggleBookmark(path: Path) {
+        if (BookmarkDirectories.removeByPath(path)) {
+            activity.showToast(R.string.file_remove_bookmark_success)
+        } else {
+            BookmarkDirectories.add(BookmarkDirectory(null, path))
+            activity.showToast(R.string.file_add_bookmark_success)
+        }
     }
 
     override fun createShortcut(file: FileItem) {
@@ -889,7 +1184,8 @@ class FileListController(
     companion object {
         private val KEY_STATE = "${FileListController::class.java.name}.state"
 
-        private const val VIEWER_ACTIVITY_PATH_LIST_SIZE_MAX = 1000
+        private const val VIEWER_ACTIVITY_PATH_LIST_SIZE_MAX = 100
+        private const val TEXT_SNIFF_SAMPLE_BYTES = 81920
 
         private val GRID_CACHE_WINDOW = 360.dp
 
@@ -940,3 +1236,28 @@ class FileListController(
 /** Where the list was scrolled, to come back there when going back up to a folder. */
 @Parcelize
 class FileListScrollState(val index: Int, val offset: Int) : Parcelable
+
+internal fun resolveBuiltInViewerClass(mimeType: MimeType): Class<*>? =
+    when {
+        mimeType.isImage -> ImageViewerActivity::class.java
+        mimeType.isVideo -> VideoPlayerActivity::class.java
+        mimeType.isAudio -> MusicPlayerActivity::class.java
+        mimeType.isPdf -> PdfViewerActivity::class.java
+        mimeType.isMarkdown || mimeType.isHtml || mimeType.isEml || mimeType.isMhtml ||
+            mimeType.isIpynb || mimeType.isOfd || mimeType.isXmind ->
+            WebViewerActivity::class.java
+        mimeType.isCsvOrTsv || mimeType.isXlsx || mimeType.isLegacyXls || mimeType.isOds ->
+            TableViewerActivity::class.java
+        mimeType.isDocx || mimeType.isLegacyDoc || mimeType.isOdt || mimeType.isRtf ->
+            DocxViewerActivity::class.java
+        mimeType.isPptx || mimeType.isLegacyPpt || mimeType.isOdp ->
+            PresentationViewerActivity::class.java
+        mimeType.isTorrent || mimeType.isVcard || mimeType.isIcalendar || mimeType.isCertificate ->
+            StructuredInfoViewerActivity::class.java
+        mimeType.isEpub || mimeType.isMobiOrAzw3 -> EpubViewerActivity::class.java
+        mimeType.isComicArchive -> ComicViewerActivity::class.java
+        mimeType.isSqliteDatabase -> DatabaseViewerActivity::class.java
+        mimeType.isFont -> FontViewerActivity::class.java
+        mimeType.isTextOrCode -> TextEditorActivity::class.java
+        else -> null
+    }

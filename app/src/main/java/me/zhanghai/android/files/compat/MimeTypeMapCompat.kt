@@ -92,7 +92,7 @@ private val extensionToMimeTypeMap = mapOf(
     "asics" to "application/vnd.etsi.asic-s+zip",
     "asn" to "chemical/x-ncbi-asn1-spec",
     "aso" to "chemical/x-ncbi-asn1-binary",
-    "ass" to "audio/aac",
+    "ass" to "text/x-ssa",
     "at3" to "audio/ATRAC3",
     "atc" to "application/vnd.acucorp",
     "atf" to "application/ATF",
@@ -1609,7 +1609,29 @@ private val extensionToMimeTypeMap = mapOf(
     "zmt" to "chemical/x-mopac-input",
     "zone" to "text/dns",
     "zst" to "application/zstd",
-    "~" to "application/x-trash"
+    "~" to "application/x-trash",
+    // Common modern text, config, archive, notebook and web-archive extensions.
+    "apkm" to "application/zip",
+    "apks" to "application/zip",
+    "cfg" to "text/plain",
+    "conf" to "text/plain",
+    "editorconfig" to "text/plain",
+    "env" to "text/plain",
+    "gitignore" to "text/plain",
+    "gradle" to "text/plain",
+    "har" to "application/json",
+    "ini" to "text/plain",
+    "ipynb" to "application/x-ipynb+json",
+    "jsonl" to "application/x-ndjson",
+    "kts" to "text/x-kotlin",
+    "log" to "text/plain",
+    "mht" to "multipart/related",
+    "mhtml" to "multipart/related",
+    "ndjson" to "application/x-ndjson",
+    "properties" to "text/plain",
+    "ssa" to "text/x-ssa",
+    "toml" to "application/toml",
+    "xapk" to "application/zip"
 )
 
 fun MimeTypeMap.getMimeTypeFromExtensionCompat(extension: String): String? {

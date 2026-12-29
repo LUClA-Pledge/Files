@@ -10,10 +10,13 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -22,15 +25,13 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExposedDropdownMenuAnchorType
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -42,8 +43,12 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -51,11 +56,12 @@ import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreOwner
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import me.zhanghai.android.files.R
-import me.zhanghai.android.files.ui.ReadOnlyFormTextField
+import me.zhanghai.android.files.app.clipboardManager
 import me.zhanghai.android.files.util.Failure
 import me.zhanghai.android.files.util.Loading
 import me.zhanghai.android.files.util.Stateful
 import me.zhanghai.android.files.util.Success
+import me.zhanghai.android.files.util.copyText
 import me.zhanghai.android.files.util.isTelevision
 import me.zhanghai.android.files.util.showToast
 
@@ -107,6 +113,7 @@ fun <T : Any> FilePropertiesTab(
     }
     AnimatedContent(
         targetState = stateful,
+        modifier = Modifier.fillMaxSize(),
         transitionSpec = { fadeIn() togetherWith fadeOut() },
         contentKey = {
             when {
@@ -123,26 +130,30 @@ fun <T : Any> FilePropertiesTab(
             val tabContent = @Composable {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .fillMaxSize()
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 24.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) { content(value) }
             }
             if (isTelevision) {
-                Box {
+                Box(modifier = Modifier.fillMaxSize()) {
                     tabContent()
                     if (isRefreshing) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
                 }
             } else {
-                PullToRefreshBox(isRefreshing = isRefreshing, onRefresh = onRefresh) {
+                PullToRefreshBox(
+                    isRefreshing = isRefreshing,
+                    onRefresh = onRefresh,
+                    modifier = Modifier.fillMaxSize()
+                ) {
                     tabContent()
                 }
             }
         } else {
-            StateBox(Modifier.padding(horizontal = 24.dp)) {
+            StateBox(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
                 if (targetStateful is Failure) {
                     ErrorText(targetStateful.throwable)
                 } else {
@@ -201,25 +212,98 @@ private fun ErrorText(throwable: Throwable) {
 }
 
 /**
- * A property, whose text can be focused and selected. With [onClick], it's shown like the anchor
- * of a dropdown, which opens a dialog instead of a menu.
+ * A clean, borderless property info row. Read-only items use a transparent tap-to-copy row so
+ * users can copy any value with a single tap without visual clutter; editable items (with
+ * [onClick]) use a subtle tonal container with a trailing dropdown cue.
  */
 @Composable
-fun FilePropertiesItem(@StringRes labelRes: Int, text: String, onClick: (() -> Unit)? = null) {
+fun FilePropertiesItem(
+    @StringRes labelRes: Int,
+    text: String,
+    onClick: (() -> Unit)? = null
+) {
+    FilePropertiesItemContent(labelRes = labelRes, text = text, isMonospace = false, onClick = onClick)
+}
+
+@Composable
+fun FilePropertiesMonospaceItem(@StringRes labelRes: Int, text: String) {
+    FilePropertiesItemContent(labelRes = labelRes, text = text, isMonospace = true, onClick = null)
+}
+
+@Composable
+private fun FilePropertiesItemContent(
+    @StringRes labelRes: Int,
+    text: String,
+    isMonospace: Boolean,
+    onClick: (() -> Unit)?
+) {
+    val context = LocalContext.current
     val label = stringResource(labelRes)
+    val shape = RoundedCornerShape(12.dp)
     if (onClick == null) {
-        ReadOnlyFormTextField(text, label)
-        return
-    }
-    ExposedDropdownMenuBox(expanded = false, onExpandedChange = { onClick() }) {
-        OutlinedTextField(
-            state = remember(text) { TextFieldState(text) },
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
-            readOnly = true,
-            label = { Text(label) },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = false) }
-        )
+                .clip(shape)
+                .clickable { clipboardManager.copyText(text, context) },
+            shape = shape,
+            color = Color.Transparent
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = text,
+                    style = if (isMonospace) {
+                        MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
+                    } else {
+                        MaterialTheme.typography.bodyLarge
+                    },
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+        return
+    }
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .clickable(onClick = onClick),
+        shape = shape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Icon(
+                painter = painterResource(R.drawable.expand_more_icon_white_24dp),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }

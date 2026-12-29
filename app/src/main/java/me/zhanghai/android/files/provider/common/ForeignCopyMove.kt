@@ -5,11 +5,13 @@
 
 package me.zhanghai.android.files.provider.common
 
+import java8.nio.file.AccessDeniedException
 import java8.nio.file.AtomicMoveNotSupportedException
 import java8.nio.file.CopyOption
 import java8.nio.file.FileAlreadyExistsException
 import java8.nio.file.LinkOption
 import java8.nio.file.NoSuchFileException
+import java8.nio.file.OpenOption
 import java8.nio.file.Path
 import java8.nio.file.StandardCopyOption
 import java8.nio.file.StandardOpenOption
@@ -17,6 +19,15 @@ import java8.nio.file.attribute.BasicFileAttributeView
 import java8.nio.file.attribute.BasicFileAttributes
 import java8.nio.file.attribute.FileTime
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.nio.ByteBuffer
+import kotlin.math.min
+
+private const val PART_SUFFIX = ".vfiles.part"
+private const val RESUMABLE_THRESHOLD_BYTES = 1024L * 1024L // 1 MB
+private const val MAX_CONSECUTIVE_FAILURES = 4
+private const val MAX_TOTAL_RETRIES = 20
+private const val CHANNEL_BUFFER_SIZE = 256 * 1024
 
 internal object ForeignCopyMove {
     @Throws(IOException::class)
@@ -40,40 +51,16 @@ internal object ForeignCopyMove {
         }
         when {
             sourceAttributes.isRegularFile -> {
-                if (copyOptions.replaceExisting) {
-                    target.deleteIfExists()
-                }
-                val openOptions = if (copyOptions.noFollowLinks) {
-                    arrayOf(LinkOption.NOFOLLOW_LINKS)
+                val sourceSize = sourceAttributes.size()
+                val shouldTryResumable = sourceSize >= RESUMABLE_THRESHOLD_BYTES &&
+                    !source.fileSystem.provider().scheme.equals("archive", ignoreCase = true)
+                val resumableCompleted = if (shouldTryResumable) {
+                    tryCopyRegularFileResumable(source, target, sourceSize, copyOptions)
                 } else {
-                    emptyArray()
+                    false
                 }
-                source.newInputStream(*openOptions).use { inputStream ->
-                    val outputStream = target.newOutputStream(
-                        StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE
-                    )
-                    var successful = false
-                    try {
-                        inputStream.copyTo(
-                            outputStream, copyOptions.progressIntervalMillis,
-                            copyOptions.progressListener
-                        )
-                        successful = true
-                    } finally {
-                        try {
-                            outputStream.close()
-                        } finally {
-                            if (!successful) {
-                                try {
-                                    target.deleteIfExists()
-                                } catch (e: IOException) {
-                                    e.printStackTrace()
-                                } catch (e: UnsupportedOperationException) {
-                                    e.printStackTrace()
-                                }
-                            }
-                        }
-                    }
+                if (!resumableCompleted) {
+                    copyRegularFileStreamingWithRetry(source, target, copyOptions)
                 }
             }
             sourceAttributes.isDirectory -> {
@@ -123,6 +110,253 @@ internal object ForeignCopyMove {
         }
     }
 
+    /**
+     * Attempts resumable transfer via `<name>.vfiles.part` + SeekableByteChannel on both ends
+     * (works across Local, SD/USB, SMB, SFTP, and WebDAV-as-source). Returns `false` if either
+     * provider does not support seekable channels so the caller can transparently fall back to
+     * streaming copy.
+     */
+    @Throws(IOException::class)
+    private fun tryCopyRegularFileResumable(
+        source: Path,
+        target: Path,
+        sourceSize: Long,
+        copyOptions: CopyOptions
+    ): Boolean {
+        val targetParent = target.parent ?: return false
+        val targetName = target.fileName?.toString() ?: return false
+        val partPath = targetParent.resolve("$targetName$PART_SUFFIX")
+        val sourceOpenOptions: Array<OpenOption> = if (copyOptions.noFollowLinks) {
+            arrayOf<OpenOption>(LinkOption.NOFOLLOW_LINKS, StandardOpenOption.READ)
+        } else {
+            arrayOf<OpenOption>(StandardOpenOption.READ)
+        }
+
+        var consecutiveFailures = 0
+        var totalRetries = 0
+        var reportedProgress = 0L
+        while (true) {
+            val attemptStartProgress = reportedProgress
+            val existingPartSize = try {
+                if (partPath.exists(LinkOption.NOFOLLOW_LINKS)) {
+                    val attrs = partPath.readAttributes(
+                        BasicFileAttributes::class.java,
+                        LinkOption.NOFOLLOW_LINKS
+                    )
+                    if (attrs.isRegularFile && attrs.size() in 1 until sourceSize) {
+                        attrs.size()
+                    } else {
+                        partPath.deleteIfExists()
+                        0L
+                    }
+                } else {
+                    0L
+                }
+            } catch (_: IOException) {
+                0L
+            }
+
+            if (existingPartSize > reportedProgress) {
+                val delta = existingPartSize - reportedProgress
+                copyOptions.progressListener?.invoke(delta)
+                reportedProgress = existingPartSize
+            }
+
+            val sourceChannel = try {
+                source.newByteChannel(*sourceOpenOptions)
+            } catch (_: UnsupportedOperationException) {
+                return false
+            } catch (e: IOException) {
+                if (totalRetries == 0 && e.cause is UnsupportedOperationException) {
+                    runCatching { partPath.deleteIfExists() }
+                    return false
+                }
+                throw e
+            }
+
+            try {
+                val targetChannel = try {
+                    if (existingPartSize > 0L) {
+                        partPath.newByteChannel(
+                            StandardOpenOption.WRITE,
+                            StandardOpenOption.CREATE
+                        )
+                    } else {
+                        partPath.newByteChannel(
+                            StandardOpenOption.WRITE,
+                            StandardOpenOption.CREATE,
+                            StandardOpenOption.TRUNCATE_EXISTING
+                        )
+                    }
+                } catch (_: UnsupportedOperationException) {
+                    runCatching { partPath.deleteIfExists() }
+                    return false
+                } catch (e: IOException) {
+                    if (totalRetries == 0 && e.cause is UnsupportedOperationException) {
+                        runCatching { partPath.deleteIfExists() }
+                        return false
+                    }
+                    throw e
+                }
+
+                try {
+                    if (existingPartSize > 0L) {
+                        sourceChannel.position(existingPartSize)
+                        targetChannel.position(existingPartSize)
+                    }
+                    val byteBuffer = ByteBuffer.allocate(CHANNEL_BUFFER_SIZE)
+                    var lastProgressMillis = System.currentTimeMillis()
+                    var pendingProgress = 0L
+                    while (true) {
+                        if (Thread.interrupted()) {
+                            throw InterruptedIOException()
+                        }
+                        byteBuffer.clear()
+                        val read = sourceChannel.read(byteBuffer)
+                        if (read == -1) {
+                            break
+                        }
+                        byteBuffer.flip()
+                        while (byteBuffer.hasRemaining()) {
+                            targetChannel.write(byteBuffer)
+                        }
+                        pendingProgress += read.toLong()
+                        reportedProgress += read.toLong()
+                        val now = System.currentTimeMillis()
+                        if (copyOptions.progressListener != null &&
+                            now >= lastProgressMillis + copyOptions.progressIntervalMillis
+                        ) {
+                            copyOptions.progressListener.invoke(pendingProgress)
+                            lastProgressMillis = now
+                            pendingProgress = 0L
+                        }
+                    }
+                    if (pendingProgress > 0L) {
+                        copyOptions.progressListener?.invoke(pendingProgress)
+                    }
+                    targetChannel.close()
+                } finally {
+                    runCatching { targetChannel.close() }
+                }
+            } catch (_: UnsupportedOperationException) {
+                runCatching { partPath.deleteIfExists() }
+                return false
+            } catch (e: InterruptedIOException) {
+                // Keep .part file so user can resume later instead of losing already-transferred data.
+                throw e
+            } catch (e: IOException) {
+                if (e.cause is UnsupportedOperationException) {
+                    runCatching { partPath.deleteIfExists() }
+                    return false
+                }
+                if (reportedProgress > attemptStartProgress) {
+                    consecutiveFailures = 0
+                }
+                consecutiveFailures++
+                totalRetries++
+                if (!isRetryableTransferException(e) ||
+                    consecutiveFailures >= MAX_CONSECUTIVE_FAILURES ||
+                    totalRetries >= MAX_TOTAL_RETRIES
+                ) {
+                    // Keep .part file for future manual resume unless it's empty.
+                    throw e
+                }
+                sleepBackoff(consecutiveFailures)
+                continue
+            } finally {
+                runCatching { sourceChannel.close() }
+            }
+
+            // All bytes transferred into .part file; atomically commit to final destination name.
+            if (copyOptions.replaceExisting) {
+                target.deleteIfExists()
+            }
+            try {
+                partPath.moveTo(target, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: IOException) {
+                // Fallback if provider forbids move over target.
+                target.deleteIfExists()
+                partPath.moveTo(target)
+            }
+            return true
+        }
+    }
+
+    @Throws(IOException::class)
+    private fun copyRegularFileStreamingWithRetry(
+        source: Path,
+        target: Path,
+        copyOptions: CopyOptions
+    ) {
+        val openOptions = if (copyOptions.noFollowLinks) {
+            arrayOf(LinkOption.NOFOLLOW_LINKS)
+        } else {
+            emptyArray()
+        }
+        var attempt = 0
+        while (true) {
+            if (copyOptions.replaceExisting || attempt > 0) {
+                target.deleteIfExists()
+            }
+            try {
+                source.newInputStream(*openOptions).use { inputStream ->
+                    val outputStream = target.newOutputStream(
+                        StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE
+                    )
+                    var successful = false
+                    try {
+                        inputStream.copyTo(
+                            outputStream, copyOptions.progressIntervalMillis,
+                            copyOptions.progressListener
+                        )
+                        successful = true
+                    } finally {
+                        try {
+                            outputStream.close()
+                        } finally {
+                            if (!successful) {
+                                try {
+                                    target.deleteIfExists()
+                                } catch (e: IOException) {
+                                    e.printStackTrace()
+                                } catch (e: UnsupportedOperationException) {
+                                    e.printStackTrace()
+                                }
+                            }
+                        }
+                    }
+                }
+                return
+            } catch (e: InterruptedIOException) {
+                throw e
+            } catch (e: IOException) {
+                if (!isRetryableTransferException(e) || attempt >= MAX_CONSECUTIVE_FAILURES) {
+                    throw e
+                }
+                attempt++
+                sleepBackoff(attempt)
+            }
+        }
+    }
+
+    private fun isRetryableTransferException(e: IOException): Boolean =
+        e !is AccessDeniedException &&
+            e !is FileAlreadyExistsException &&
+            e !is NoSuchFileException &&
+            e !is ReadOnlyFileSystemException &&
+            e !is InvalidFileNameException
+
+    @Throws(InterruptedIOException::class)
+    private fun sleepBackoff(attempt: Int) {
+        val delayMs = min(10_000L, 2000L * (1L shl (attempt - 1)))
+        try {
+            Thread.sleep(delayMs)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw InterruptedIOException().apply { initCause(e) }
+        }
+    }
+
     @Throws(IOException::class)
     fun move(source: Path, target: Path, vararg options: CopyOption) {
         val copyOptions = options.toCopyOptions()
@@ -149,18 +383,7 @@ internal object ForeignCopyMove {
                     target.delete()
                 } catch (e2: IOException) {
                     e.addSuppressed(e2)
-                } catch (e2: UnsupportedOperationException) {
-                    e.addSuppressed(e2)
                 }
-            }
-            throw e
-        } catch (e: UnsupportedOperationException) {
-            try {
-                target.delete()
-            } catch (e2: IOException) {
-                e.addSuppressed(e2)
-            } catch (e2: UnsupportedOperationException) {
-                e.addSuppressed(e2)
             }
             throw e
         }

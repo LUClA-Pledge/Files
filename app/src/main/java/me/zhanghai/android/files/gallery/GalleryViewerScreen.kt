@@ -5,9 +5,12 @@
 
 package me.zhanghai.android.files.gallery
 
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.text.format.DateFormat
 import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -23,10 +26,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -41,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -58,6 +65,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
@@ -85,6 +93,7 @@ import me.zhanghai.android.files.R
 import me.zhanghai.android.files.app.Destination
 import me.zhanghai.android.files.app.LocalNavigator
 import me.zhanghai.android.files.file.asFileSize
+import me.zhanghai.android.files.filelist.LocalFileListNavigationBridge
 import me.zhanghai.android.files.theme.LocalAppColors
 import me.zhanghai.android.files.ui.ActionButton
 import me.zhanghai.android.files.ui.MediaViewerError
@@ -130,6 +139,17 @@ private val CAROUSEL_HEIGHT = CAROUSEL_ITEM_SIZE + CAROUSEL_PADDING * 2
 @Composable
 private fun GalleryViewerScreen(media: List<GalleryMedia>, initialMediaId: Long) {
     val context = LocalContext.current
+    val activity = LocalActivity.current
+    val navigator = LocalNavigator.current
+    val bridge = LocalFileListNavigationBridge.current
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    DisposableEffect(activity) {
+        onDispose {
+            if (activity?.isChangingConfigurations != true) {
+                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
     var currentMediaId by rememberSaveable { mutableLongStateOf(initialMediaId) }
     val pagerState = rememberPagerState(
         initialPage = media.indexOfFirst { it.id == currentMediaId }.coerceAtLeast(0)
@@ -164,7 +184,33 @@ private fun GalleryViewerScreen(media: List<GalleryMedia>, initialMediaId: Long)
     var isControlFocused by remember { mutableStateOf(false) }
     val carouselFocusRequester = remember { FocusRequester() }
     val shareFocusRequester = remember { FocusRequester() }
+    var isForcedLandscape by rememberSaveable { mutableStateOf(false) }
+    val toggleOrientation: (Boolean) -> Unit = { hideUiOnLandscape ->
+        if (isForcedLandscape) {
+            isForcedLandscape = false
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        } else if (isLandscape) {
+            activity?.requestedOrientation =
+                if (activity?.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT) {
+                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                }
+        } else {
+            isForcedLandscape = true
+            if (hideUiOnLandscape) {
+                isUiShown = false
+            }
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
     MediaViewerSystemUiEffect(isUiShown)
+    // Only return to portrait on Back when landscape was explicitly forced; on naturally
+    // landscape tablets, Back exits directly.
+    BackHandler(enabled = isForcedLandscape && !isControlFocused) {
+        isForcedLandscape = false
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
     // On a remote, back from the controls goes back to the media.
     BackHandler(enabled = isControlFocused) { focusRequester.requestFocus() }
 
@@ -225,6 +271,7 @@ private fun GalleryViewerScreen(media: List<GalleryMedia>, initialMediaId: Long)
         HorizontalPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize(),
+            userScrollEnabled = !(currentMedia.isVideo && !isUiShown),
             beyondViewportPageCount = 1,
             key = { media[it].id }
         ) { page ->
@@ -240,6 +287,8 @@ private fun GalleryViewerScreen(media: List<GalleryMedia>, initialMediaId: Long)
                     player = player.takeIf { pageMedia == settledMedia },
                     isControlsShown = isUiShown,
                     onClick = toggleUi,
+                    onAutoHideControls = { isUiShown = false },
+                    onToggleOrientation = { toggleOrientation(true) },
                     modifier = pageModifier
                 )
             } else {
@@ -269,6 +318,14 @@ private fun GalleryViewerScreen(media: List<GalleryMedia>, initialMediaId: Long)
                             Modifier
                         }
                     ) {
+                        if (!isTelevision) {
+                            ActionButton(
+                                R.drawable.screen_rotation_icon_white_24dp,
+                                stringResource(R.string.viewer_toggle_orientation)
+                            ) {
+                                toggleOrientation(false)
+                            }
+                        }
                         ActionButton(
                             R.drawable.share_icon_control_normal_24dp,
                             stringResource(R.string.share),
@@ -293,7 +350,13 @@ private fun GalleryViewerScreen(media: List<GalleryMedia>, initialMediaId: Long)
                                 stringResource(R.string.gallery_show_in_folder)
                             ) {
                                 dismiss()
-                                context.showGalleryMediaInFolder(currentMedia)
+                                val parent = currentMedia.path.parent
+                                if (bridge != null && parent != null) {
+                                    bridge.navigateToAndLocate(parent, currentMedia.path)
+                                    navigator.popToRoot()
+                                } else {
+                                    context.showGalleryMediaInFolder(currentMedia)
+                                }
                             }
                             MenuItem(
                                 R.drawable.information_icon_white_24dp,
@@ -346,8 +409,18 @@ private fun GalleryViewerCarousel(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .background(LocalAppColors.current.appBarContainer)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color.Transparent,
+                        Color.Black.copy(alpha = 0.68f)
+                    )
+                )
+            )
             .windowInsetsPadding(WindowInsets.navigationBars)
+            .windowInsetsPadding(
+                WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+            )
             .height(CAROUSEL_HEIGHT)
             .padding(vertical = CAROUSEL_PADDING)
     ) {
@@ -461,12 +534,12 @@ private fun GalleryVideoPage(
     player: ExoPlayer?,
     isControlsShown: Boolean,
     onClick: () -> Unit,
+    onAutoHideControls: () -> Unit,
+    onToggleOrientation: () -> Unit,
     modifier: Modifier
 ) {
     Box(
-        modifier = modifier
-            .fillMaxSize()
-            .clickable(interactionSource = null, indication = null, onClick = onClick),
+        modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
     ) {
         if (player != null) {
@@ -474,10 +547,21 @@ private fun GalleryVideoPage(
                 player = player,
                 isControlsShown = isControlsShown,
                 controlsBottomPadding = CAROUSEL_HEIGHT,
-                shutter = { GalleryVideoThumbnail(media) }
+                shutter = { GalleryVideoThumbnail(media) },
+                onSingleTap = onClick,
+                onAutoHideControls = onAutoHideControls,
+                enableHorizontalSeekGesture = !isControlsShown,
+                onToggleOrientation = onToggleOrientation
             )
         } else {
-            GalleryVideoThumbnail(media)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(interactionSource = null, indication = null, onClick = onClick),
+                contentAlignment = Alignment.Center
+            ) {
+                GalleryVideoThumbnail(media)
+            }
         }
     }
 }

@@ -14,7 +14,7 @@
 
         <intent
             android:action="me.zhanghai.android.files.intent.action.VIEW_DOWNLOADS"
-            android:targetPackage="fr.vroot.vfiles" />
+            android:targetPackage="app.personal.files" />
     </shortcut>
 
     <shortcut
@@ -24,6 +24,6 @@
 
         <intent
             android:action="me.zhanghai.android.files.intent.action.MANAGE_FTP_SERVER"
-            android:targetPackage="fr.vroot.vfiles" />
+            android:targetPackage="app.personal.files" />
     </shortcut>
 </shortcuts>

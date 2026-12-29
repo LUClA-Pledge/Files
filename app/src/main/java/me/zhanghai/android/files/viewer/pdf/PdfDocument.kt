@@ -12,10 +12,13 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import androidx.core.graphics.createBitmap
+import java8.nio.file.Path
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import me.zhanghai.android.files.provider.linux.isLinuxPath
+import me.zhanghai.android.files.viewer.common.ViewerInput
 import java.io.FileNotFoundException
 
 /**
@@ -25,7 +28,8 @@ import java.io.FileNotFoundException
 class PdfDocument private constructor(
     val uri: Uri,
     private val fileDescriptor: ParcelFileDescriptor,
-    private val renderer: PdfRenderer
+    private val renderer: PdfRenderer,
+    private val fileHandle: ViewerInput.LocalFileHandle? = null
 ) {
     private val mutex = Mutex()
 
@@ -68,17 +72,34 @@ class PdfDocument private constructor(
             withContext(Dispatchers.IO) {
                 renderer.close()
                 fileDescriptor.close()
+                fileHandle?.close()
             }
         }
     }
 
     companion object {
         /**
-         * Opens the PDF at [uri], which throws a [SecurityException] when it's protected by a
-         * password.
+         * Opens the PDF at [uri] (materializing non-local or archive [path] through [ViewerInput]
+         * so it benefits from disk caching and avoids slow FUSE random seeks).
          */
-        suspend fun open(context: Context, uri: Uri): PdfDocument =
+        suspend fun open(context: Context, uri: Uri, path: Path? = null): PdfDocument =
             withContext(Dispatchers.IO) {
+                if (path != null && !path.isLinuxPath) {
+                    val handle = ViewerInput.materializeToFile(context, path, uri, "pdf")
+                    val fileDescriptor = try {
+                        ParcelFileDescriptor.open(handle.file, ParcelFileDescriptor.MODE_READ_ONLY)
+                    } catch (t: Throwable) {
+                        handle.close()
+                        throw t
+                    }
+                    return@withContext try {
+                        PdfDocument(uri, fileDescriptor, PdfRenderer(fileDescriptor), handle)
+                    } catch (t: Throwable) {
+                        fileDescriptor.close()
+                        handle.close()
+                        throw t
+                    }
+                }
                 val fileDescriptor = context.contentResolver.openFileDescriptor(uri, "r")
                     ?: throw FileNotFoundException(uri.toString())
                 try {

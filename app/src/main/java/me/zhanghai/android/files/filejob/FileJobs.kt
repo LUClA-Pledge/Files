@@ -6,6 +6,7 @@
 package me.zhanghai.android.files.filejob
 
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Intent
 import android.os.Environment
 import android.system.OsConstants
@@ -35,8 +36,18 @@ import me.zhanghai.android.files.file.FileItem
 import me.zhanghai.android.files.file.MimeType
 import me.zhanghai.android.files.file.asFileSize
 import me.zhanghai.android.files.file.fileProviderUri
+import me.zhanghai.android.files.file.isAudio
+import me.zhanghai.android.files.file.isImage
 import me.zhanghai.android.files.file.loadFileItem
 import me.zhanghai.android.files.filelist.OpenFileAsDialogActivity
+import me.zhanghai.android.files.filelist.resolveBuiltInViewerClass
+import me.zhanghai.android.files.music.MusicPlayerActivity
+import me.zhanghai.android.files.settings.FileOpenAppCategory
+import me.zhanghai.android.files.settings.FileOpenDefaultApps
+import me.zhanghai.android.files.settings.Settings
+import me.zhanghai.android.files.viewer.hex.HexViewerActivity
+import me.zhanghai.android.files.viewer.image.ImageViewerActivity
+import me.zhanghai.android.files.viewer.saveas.SaveAsActivity
 import me.zhanghai.android.files.provider.archive.archiveFile
 import me.zhanghai.android.files.provider.archive.archiver.ArchiveWriter
 import me.zhanghai.android.files.provider.archive.createArchiveRootPath
@@ -90,6 +101,7 @@ import me.zhanghai.android.files.util.putArgs
 import me.zhanghai.android.files.util.showToast
 import me.zhanghai.android.files.util.toEnumSet
 import me.zhanghai.android.files.util.withChooser
+import me.zhanghai.android.files.viewer.common.ViewerInput
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
@@ -1491,20 +1503,64 @@ class OpenFileJob(
         open(
             file, R.string.file_open_from_background_title_format,
             R.string.file_open_from_background_text
-        ) { file ->
-            file.fileProviderUri.createViewIntent(mimeType)
+        ) { extractedFile ->
+            extractedFile.fileProviderUri.createViewIntent(mimeType)
                 .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                .apply { extraPath = file }
+                .apply {
+                    extraPath = extractedFile
+                    if (mimeType.isImage) {
+                        ImageViewerActivity.putExtras(this, listOf(extractedFile), 0)
+                    } else if (mimeType.isAudio) {
+                        MusicPlayerActivity.putExtras(this, listOf(extractedFile), 0)
+                    }
+                    if (!withChooser) {
+                        applyOpenFileDefaultApp(this, mimeType)
+                    }
+                }
                 .let {
                     if (withChooser) {
                         it.withChooser(
                             OpenFileAsDialogActivity::class.createIntent()
-                                .putArgs(OpenFileAsDialogActivity.Args(file))
+                                .putArgs(OpenFileAsDialogActivity.Args(extractedFile))
                         )
                     } else {
                         it
                     }
                 }
+        }
+    }
+
+    private fun applyOpenFileDefaultApp(intent: Intent, mimeType: MimeType) {
+        val category = FileOpenAppCategory.forMimeType(mimeType)
+        val packageName = category?.let { FileOpenDefaultApps.getPackage(it) }
+        if (packageName != null) {
+            val activityNames = service.packageManager
+                .queryIntentActivities(Intent(intent).setPackage(packageName), 0)
+                .map { it.activityInfo.name }
+                .filter { it != SaveAsActivity::class.java.name }
+            when (activityNames.size) {
+                0 -> {}
+                1 -> {
+                    intent.component = ComponentName(packageName, activityNames.single())
+                    return
+                }
+                else -> {
+                    intent.setPackage(packageName)
+                    return
+                }
+            }
+        }
+        if (Settings.PREFER_BUILT_IN_VIEWERS.value) {
+            resolveBuiltInViewerClass(mimeType)?.let { viewerClass ->
+                intent.component = ComponentName(service.packageName, viewerClass.name)
+                return
+            }
+        }
+        if (intent.component == null &&
+            service.packageManager.queryIntentActivities(intent, 0)
+                .none { it.activityInfo.name != SaveAsActivity::class.java.name }
+        ) {
+            intent.component = ComponentName(service.packageName, HexViewerActivity::class.java.name)
         }
     }
 }
@@ -1534,12 +1590,26 @@ private fun FileJob.open(
     cacheDirectory.createDirectories()
     val targetFileName = getTargetFileName(file)
     val targetFile = cacheDirectory.resolveForeign(targetFileName)
+    val targetLocalFile = targetFile.toFile()
+    val reusableCached = ViewerInput.findReusableCacheFileBlocking(service, file, targetLocalFile)
+    if (reusableCached != null) {
+        if (reusableCached.absolutePath != targetLocalFile.absolutePath) {
+            reusableCached.copyTo(targetLocalFile, overwrite = true)
+            ViewerInput.recordOpenCacheEntryBlocking(file, targetLocalFile)
+        }
+        BackgroundActivityStarter.startActivity(
+            intentCreator(targetFile), getString(notificationTitleFormatRes, targetFileName),
+            getString(notificationTextRes), service
+        )
+        return
+    }
     val transferInfo = TransferInfo(scanInfo, cacheDirectory)
     val actionAllInfo = ActionAllInfo(replace = true)
     val copied = copy(file, targetFile, isExtract, false, transferInfo, actionAllInfo)
     if (!copied) {
         return
     }
+    ViewerInput.recordOpenCacheEntryBlocking(file, targetLocalFile)
     BackgroundActivityStarter.startActivity(
         intentCreator(targetFile), getString(notificationTitleFormatRes, targetFileName),
         getString(notificationTextRes), service

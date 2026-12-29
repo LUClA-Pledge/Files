@@ -31,5 +31,10 @@ object Storages {
         val bookmarkDirectories = Settings.STORAGES.value.toMutableList()
             .apply { removeFirst { it.id == storage.id } }
         Settings.STORAGES.putValue(bookmarkDirectories)
+        val storageId = storage.id.toString()
+        val hiddenIds = Settings.SIDEBAR_HIDDEN_STORAGE_IDS.value
+        if (storageId in hiddenIds) {
+            Settings.SIDEBAR_HIDDEN_STORAGE_IDS.putValue(hiddenIds - storageId)
+        }
     }
 }

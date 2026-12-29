@@ -9,7 +9,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.LocalActivity
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -131,8 +134,9 @@ fun AppTheme(content: @Composable () -> Unit) {
         val accent = lightColorScheme.primary
         val onAccent = lightColorScheme.onPrimary
         if (neutralAppBar.appliesTo(isDark)) {
-            val container = colorScheme.surfaceContainer
-            val onContainer = colorScheme.primary.readableOn(container)
+            // Match MaterialFiles: clean surface app bar with neutral onSurface title/icons.
+            val container = colorScheme.surface
+            val onContainer = colorScheme.onSurface
             AppColors(isDark, container, onContainer, accent, onAccent)
         } else {
             AppColors(isDark, accent, onAccent, accent, onAccent)
@@ -156,7 +160,11 @@ fun AppTheme(content: @Composable () -> Unit) {
         LocalNavigationBarBackgrounds provides navigationBarBackgrounds,
         LocalDarkSystemBarsCount provides darkSystemBarsCount
     ) {
-        MaterialTheme(colorScheme = colorScheme, content = content)
+        MaterialTheme(
+            colorScheme = colorScheme,
+            shapes = MaterialFilesShapes,
+            content = content
+        )
     }
 }
 
@@ -190,3 +198,12 @@ private fun SystemBarsEffect(
 
 // The scrim enableEdgeToEdge() uses by default for the three-button navigation bar.
 private val DARK_NAVIGATION_BAR_SCRIM = AndroidColor.argb(0x80, 0x1B, 0x1B, 0x1B)
+
+// Tighter, classic MaterialFiles corner radii for menus, cards and dialogs.
+private val MaterialFilesShapes = Shapes(
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(6.dp),
+    medium = RoundedCornerShape(8.dp),
+    large = RoundedCornerShape(12.dp),
+    extraLarge = RoundedCornerShape(16.dp)
+)

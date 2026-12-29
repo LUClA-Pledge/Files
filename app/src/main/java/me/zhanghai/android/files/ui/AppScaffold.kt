@@ -115,9 +115,9 @@ fun AppScaffold(
             } else {
                 val navigationBars = WindowInsets.navigationBars
                     .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
-                // The navigation bar has the color of the app bar.
+                // Keep the navigation bar blended with the surface instead of painted in primary color.
                 Modifier
-                    .background(LocalAppColors.current.appBarContainer)
+                    .background(MaterialTheme.colorScheme.surface)
                     .windowInsetsPadding(navigationBars)
                     .consumeWindowInsets(navigationBars)
             }

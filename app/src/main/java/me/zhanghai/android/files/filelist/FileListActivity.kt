@@ -21,6 +21,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.core.os.BundleCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java8.nio.file.Path
@@ -28,9 +29,11 @@ import java8.nio.file.Paths
 import me.zhanghai.android.files.app.AppActivity
 import me.zhanghai.android.files.app.LocalNavigator
 import me.zhanghai.android.files.compat.DocumentsContractCompat
+import me.zhanghai.android.files.file.FileItem
 import me.zhanghai.android.files.file.MimeType
 import me.zhanghai.android.files.file.asMimeTypeOrNull
 import me.zhanghai.android.files.file.extension
+import me.zhanghai.android.files.file.isApk
 import me.zhanghai.android.files.compat.ACTION_OPEN_EXTERNAL_DIRECTORY
 import me.zhanghai.android.files.gallery.GalleryDestination
 import me.zhanghai.android.files.music.MusicDestination
@@ -74,6 +77,13 @@ class FileListActivity : AppActivity() {
             savedInstanceState?.restorePasteState()
         }
         controller = FileListController(this, viewModel, savedInstanceState)
+        if (savedInstanceState == null) {
+            val locatePath = intent.locatePath
+            if (locatePath != null) {
+                val targetDir = locatePath.parent ?: viewModel.currentPath
+                controller.navigateToAndLocate(targetDir, locatePath)
+            }
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -103,7 +113,28 @@ class FileListActivity : AppActivity() {
                 )
             }
         }
-        CompositionLocalProvider(LocalFilePicker provides filePicker, content = content)
+        val bridge = remember {
+            FileListNavigationBridge(
+                navigateTo = { path ->
+                    controller.requestCloseDrawer()
+                    controller.navigateTo(path)
+                },
+                navigateToAndLocate = { directory, targetFile ->
+                    controller.navigateToAndLocate(directory, targetFile)
+                },
+                openFile = { file ->
+                    if (file.isListable && !file.mimeType.isApk) {
+                        controller.requestCloseDrawer()
+                    }
+                    controller.openFile(file)
+                }
+            )
+        }
+        CompositionLocalProvider(
+            LocalFilePicker provides filePicker,
+            LocalFileListNavigationBridge provides bridge,
+            content = content
+        )
     }
 
     @Composable
@@ -240,22 +271,33 @@ class FileListActivity : AppActivity() {
     private val Bundle.currentPath: Path?
         get() = BundleCompat.getParcelable(this, KEY_CURRENT_PATH, Parcelable::class.java) as Path?
 
+    private val Intent.locatePath: Path?
+        get() = androidx.core.content.IntentCompat.getParcelableExtra(
+            this, EXTRA_LOCATE_PATH, Parcelable::class.java
+        ) as Path?
+
     companion object {
         private const val CURSOR_DIRECTORY_TYPE_PREFIX = "vnd.android.cursor.dir/"
 
         private const val KEY_CURRENT_PATH = "current_path"
         private const val KEY_PASTE_COPY = "paste_copy"
         private const val KEY_PASTE_FILES = "paste_files"
+        private const val EXTRA_LOCATE_PATH = "me.zhanghai.android.files.intent.extra.LOCATE_PATH"
 
         private const val PASTE_FILES_SAVED_MAX = 100
 
         private const val ACTION_VIEW_DOWNLOADS =
             "me.zhanghai.android.files.intent.action.VIEW_DOWNLOADS"
 
-        fun createViewIntent(path: Path): Intent =
+        fun createViewIntent(path: Path, locatePath: Path? = null): Intent =
             FileListActivity::class.createIntent()
                 .setAction(Intent.ACTION_VIEW)
-                .apply { extraPath = path }
+                .apply {
+                    extraPath = path
+                    if (locatePath != null) {
+                        putExtra(EXTRA_LOCATE_PATH, locatePath as Parcelable)
+                    }
+                }
     }
 
     class OpenFileContract : ActivityResultContract<List<MimeType>, Path?>() {
@@ -298,3 +340,11 @@ class FileListActivity : AppActivity() {
             if (resultCode == RESULT_OK) intent?.extraPath else null
     }
 }
+
+class FileListNavigationBridge(
+    val navigateTo: (Path) -> Unit,
+    val navigateToAndLocate: (directory: Path, targetFile: Path) -> Unit,
+    val openFile: (FileItem) -> Unit
+)
+
+val LocalFileListNavigationBridge = staticCompositionLocalOf<FileListNavigationBridge?> { null }

@@ -52,6 +52,12 @@ class TrailData private constructor(
     val pendingState: Parcelable?
         get() = states.set(currentIndex, null)
 
+    fun withPendingState(state: Parcelable?): TrailData {
+        val newStates = states.toMutableList()
+        newStates[currentIndex] = state
+        return TrailData(trail, newStates, currentIndex)
+    }
+
     val currentPath: Path
         get() = trail[currentIndex]
 

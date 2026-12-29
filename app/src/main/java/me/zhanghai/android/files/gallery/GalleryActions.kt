@@ -43,7 +43,9 @@ fun Context.openGalleryMediaWith(media: GalleryMedia) {
 }
 
 fun Context.showGalleryMediaInFolder(media: GalleryMedia) {
-    startActivitySafe(FileListActivity.createViewIntent(media.path.parent))
+    startActivitySafe(
+        FileListActivity.createViewIntent(media.path.parent, locatePath = media.path)
+    )
 }
 
 /**

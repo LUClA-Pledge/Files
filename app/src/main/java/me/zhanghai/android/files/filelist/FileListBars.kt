@@ -5,6 +5,9 @@
 
 package me.zhanghai.android.files.filelist
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -16,6 +19,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -34,12 +38,14 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -56,6 +62,7 @@ import me.zhanghai.android.files.filelist.FileSortOptions.By
 import me.zhanghai.android.files.filelist.FileSortOptions.Order
 import me.zhanghai.android.files.navigation.NavigationRootMap
 import me.zhanghai.android.files.provider.archive.isArchivePath
+import me.zhanghai.android.files.settings.Settings
 import me.zhanghai.android.files.ui.ActionButton
 import me.zhanghai.android.files.ui.MenuDivider
 import me.zhanghai.android.files.ui.MenuItem
@@ -280,6 +287,23 @@ private fun SelectionActions(
         if (canExtract || canArchive) {
             MenuDivider()
         }
+        MenuItem(
+            R.drawable.copy_icon_control_normal_24dp,
+            stringResource(R.string.file_transfer_copy_to_title)
+        ) {
+            dismiss()
+            controller.showCopyToStorageDialog(selectedFiles)
+        }
+        if (!isAnyFileReadOnly) {
+            MenuItem(
+                R.drawable.cut_icon_control_normal_24dp,
+                stringResource(R.string.file_transfer_move_to_title)
+            ) {
+                dismiss()
+                controller.showMoveToStorageDialog(selectedFiles)
+            }
+        }
+        MenuDivider()
         MenuItem(R.drawable.share_icon_control_normal_24dp, stringResource(R.string.share)) {
             dismiss()
             controller.shareFiles(selectedFiles)
@@ -352,6 +376,16 @@ fun ViewSortMenuButton(
                 R.drawable.view_grid_icon_control_normal_24dp, R.string.file_list_action_view_grid,
                 true, viewType == FileViewType.GRID
             ) { viewModel.viewType = FileViewType.GRID }
+            if (viewType == FileViewType.GRID) {
+                val gridColumns by Settings.FILE_LIST_GRID_COLUMNS.flow.collectAsState()
+                GridColumnSelectorRow(
+                    selectedColumns = gridColumns,
+                    onSelect = { columns ->
+                        Settings.FILE_LIST_GRID_COLUMNS.putValue(columns)
+                        dismiss()
+                    }
+                )
+            }
             MenuDivider()
             for ((by, iconRes, titleRes) in SORT_BY_ITEMS) {
                 Item(iconRes, titleRes, true, sortOptions.by == by) { viewModel.setSortBy(by) }
@@ -376,6 +410,67 @@ fun ViewSortMenuButton(
                 R.drawable.tune_icon_control_normal_24dp,
                 R.string.file_list_action_view_sort_path_specific, false, isViewSortPathSpecific
             ) { viewModel.isViewSortPathSpecific = !isViewSortPathSpecific }
+            val hideSystemFolders by Settings.FILE_LIST_HIDE_SYSTEM_FOLDERS.flow.collectAsState()
+            Item(
+                R.drawable.visibility_icon_control_normal_24dp,
+                R.string.file_list_action_hide_system_folders, false, hideSystemFolders
+            ) { Settings.FILE_LIST_HIDE_SYSTEM_FOLDERS.putValue(!hideSystemFolders) }
+        }
+    }
+}
+
+@Composable
+internal fun GridColumnSelectorRow(
+    selectedColumns: Int,
+    onSelect: (Int) -> Unit
+) {
+    val options = listOf(0, 2, 3, 4)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        for (option in options) {
+            val selected = selectedColumns == option || (option == 0 && selectedColumns !in 2..4)
+            val label = if (option == 0) {
+                stringResource(R.string.file_list_grid_columns_auto)
+            } else {
+                stringResource(R.string.file_list_grid_columns_count_format, option)
+            }
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onSelect(option) },
+                shape = RoundedCornerShape(8.dp),
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    Color.Transparent
+                },
+                border = if (selected) {
+                    null
+                } else {
+                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                }
+            ) {
+                Box(
+                    modifier = Modifier.padding(vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+            }
         }
     }
 }
@@ -439,6 +534,9 @@ fun FileListOverflowMenu(
             R.drawable.navigate_to_icon_control_normal_24dp, R.string.file_list_action_navigate_to
         ) { controller.showNavigateToPathDialog() }
         Item(R.drawable.refresh_icon_control_normal_24dp, R.string.refresh) { controller.refresh() }
+        Item(R.drawable.add_icon_white_24dp, R.string.file_list_tabs_new) {
+            controller.newTab()
+        }
         Item(R.drawable.new_window_icon_control_normal_24dp, R.string.file_list_action_new_task) {
             controller.newTask()
         }
@@ -468,9 +566,20 @@ fun FileListOverflowMenu(
             R.string.file_list_action_open_in_terminal, controller.canOpenInTerminal
         ) { controller.openInTerminal() }
         MenuDivider()
+        val bookmarks by Settings.BOOKMARK_DIRECTORIES.flow.collectAsState()
+        val isCurrentBookmarked = controller.isCurrentDirectoryBookmarked(bookmarks)
         Item(
-            R.drawable.bookmark_icon_control_normal_24dp, R.string.file_list_action_add_bookmark
-        ) { controller.addCurrentDirectoryBookmark() }
+            if (isCurrentBookmarked) {
+                R.drawable.delete_icon_control_normal_24dp
+            } else {
+                R.drawable.bookmark_icon_control_normal_24dp
+            },
+            if (isCurrentBookmarked) {
+                R.string.file_list_action_remove_bookmark
+            } else {
+                R.string.file_list_action_add_bookmark
+            }
+        ) { controller.toggleCurrentDirectoryBookmark() }
         Item(
             R.drawable.shortcut_icon_control_normal_24dp,
             R.string.file_list_action_create_shortcut

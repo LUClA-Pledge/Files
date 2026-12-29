@@ -30,9 +30,9 @@ android {
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
-    ndkVersion = "30.0.16248370"
+    ndkVersion = "28.2.13676358"
     defaultConfig {
-        applicationId = "fr.vroot.vfiles"
+        applicationId = "app.personal.files"
         minSdk = 26
         // Android 17 needs the local network permission for LAN servers and the FTP server.
         //noinspection OldTargetApi
@@ -111,13 +111,9 @@ android {
             signingConfig = signingConfigs.getByName("release").takeIf { it.storeFile != null }
         }
         debug {
-            // Optimized like release, to judge the smoothness of the app on a device. This makes
-            // the build not debuggable, so BuildConfig.DEBUG is false as well.
-            initWith(getByName("release"))
-            // Sign debug builds (the green-triangle install) with the release key too, when
-            // keystore.properties is present, so they share a signature with the published release
-            // APK. Without that shared signature you can't install one over the other without
-            // uninstalling first. Guarded so builds without keystore.properties are unaffected.
+            isMinifyEnabled = false
+            isShrinkResources = false
+            isDebuggable = true
             signingConfig = if (rootProject.file("keystore.properties").exists()) {
                 signingConfigs.getByName("release")
             } else {
@@ -173,13 +169,13 @@ baselineProfile {
     mergeIntoMain = true
 }
 
-// Always name the assembled APK "VFiles-v<versionName>.apk" so the file name carries the current
-// version. This is the name users see on the GitHub Releases page.
+// Always name the assembled APK "Files-v<versionName>.apk" so the file name carries the current
+// version.
 androidComponents {
     onVariants { variant ->
         variant.outputs.forEach { output ->
             (output as? VariantOutputImpl)?.outputFileName
-                ?.set("VFiles-v${android.defaultConfig.versionName}.apk")
+                ?.set("Files-v${android.defaultConfig.versionName}.apk")
         }
     }
 }
@@ -245,6 +241,7 @@ dependencies {
     implementation(libs.libsu.service)
     // Also a dependency of org.apache.ftpserver:ftpserver-core, upgraded for its bug fixes.
     implementation(libs.mina.core)
+    implementation(libs.play.services.auth)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
     implementation(libs.smbj) {

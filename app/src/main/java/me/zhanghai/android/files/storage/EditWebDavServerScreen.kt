@@ -6,8 +6,15 @@
 package me.zhanghai.android.files.storage
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +65,38 @@ private enum class WebDavAuthenticationType {
     ACCESS_TOKEN,
     NONE
 }
+
+private data class WebDavPreset(
+    val labelRes: Int,
+    val protocol: Protocol,
+    val host: String,
+    val port: String,
+    val path: String,
+    val defaultName: String
+)
+
+private val WEBDAV_PRESETS = listOf(
+    WebDavPreset(
+        R.string.storage_webdav_preset_jianguoyun,
+        Protocol.DAVS, "dav.jianguoyun.com", "", "dav", "坚果云"
+    ),
+    WebDavPreset(
+        R.string.storage_webdav_preset_infinicloud,
+        Protocol.DAVS, "infini-cloud.net", "", "dav", "InfiniCLOUD"
+    ),
+    WebDavPreset(
+        R.string.storage_webdav_preset_koofr,
+        Protocol.DAVS, "app.koofr.net", "", "dav/Koofr", "Koofr"
+    ),
+    WebDavPreset(
+        R.string.storage_webdav_preset_nextcloud,
+        Protocol.DAVS, "", "", "remote.php/dav/files/", "Nextcloud"
+    ),
+    WebDavPreset(
+        R.string.storage_webdav_preset_openlist,
+        Protocol.DAV, "", "5244", "dav", "OpenList / AList"
+    )
+)
 
 @Composable
 private fun EditWebDavServerScreen(
@@ -174,6 +213,33 @@ private fun EditWebDavServerScreen(
         onFinish = onFinish,
         onCancel = onCancel
     ) {
+        if (server == null) {
+            Text(
+                text = stringResource(R.string.storage_presets_label),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = androidx.compose.ui.Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                for (preset in WEBDAV_PRESETS) {
+                    AssistChip(
+                        onClick = {
+                            protocol = preset.protocol
+                            if (preset.host.isNotEmpty()) {
+                                hostField.textFieldState.setTextAndPlaceCursorAtEnd(preset.host)
+                            }
+                            portField.textFieldState.setTextAndPlaceCursorAtEnd(preset.port)
+                            pathField.textFieldState.setTextAndPlaceCursorAtEnd(preset.path)
+                            nameField.textFieldState.setTextAndPlaceCursorAtEnd(preset.defaultName)
+                            authenticationType = WebDavAuthenticationType.PASSWORD
+                        },
+                        label = { Text(stringResource(preset.labelRes)) }
+                    )
+                }
+            }
+        }
         FormTextField(
             field = hostField,
             label = stringResource(R.string.storage_edit_webdav_server_host),

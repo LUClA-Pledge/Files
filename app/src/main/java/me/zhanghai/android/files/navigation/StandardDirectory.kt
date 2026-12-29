@@ -8,6 +8,7 @@ package me.zhanghai.android.files.navigation
 import android.content.Context
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
+import me.zhanghai.android.files.category.FileCategory
 
 @ConsistentCopyVisibility
 data class StandardDirectory internal constructor(
@@ -39,6 +40,10 @@ data class StandardDirectory internal constructor(
     /** Whether this is the music, which can replace the music directory in the drawer. */
     val isMusic: Boolean
         get() = relativePath == MUSIC_KEY
+
+    /** Global MediaStore category aggregator if this entry represents one. */
+    val fileCategory: FileCategory?
+        get() = FileCategory.fromKey(relativePath)
 
     fun getTitle(context: Context): String =
         if (!customTitle.isNullOrEmpty()) customTitle else context.getString(titleRes)

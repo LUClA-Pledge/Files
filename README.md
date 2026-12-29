@@ -1,170 +1,41 @@
-# VFiles
+# Files
 
-**English** · [Français](README.fr.md)
-
-[![Latest release](https://img.shields.io/github/v/release/Victor-root/VFiles?style=for-the-badge&logo=github&label=release)](https://github.com/Victor-root/VFiles/releases)
-[![Last update](https://img.shields.io/github/last-commit/Victor-root/VFiles/main?style=for-the-badge&logo=git&label=last%20update)](https://github.com/Victor-root/VFiles/commits/main)
-[![Android](https://img.shields.io/badge/Android-APK-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Victor-root/VFiles/releases/latest)
-[![Android TV](https://img.shields.io/badge/Android%20TV-supported-3DDC84?style=for-the-badge&logo=androidtv&logoColor=white)](https://github.com/Victor-root/VFiles/releases/latest)
-
-## 📸 Screenshots
-
-<p align="center"><strong>📱 Mobile</strong></p>
-<p align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mobile-dark.webp" />
-  <img width="320" alt="VFiles on a phone" src="docs/screenshots/mobile-light.webp" />
-</picture>
-&nbsp;&nbsp;
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/sidebar-dark.webp" />
-  <img width="320" alt="The VFiles sidebar" src="docs/screenshots/sidebar-light.webp" />
-</picture>
-</p>
-
-<p align="center"><strong>📺 Android TV</strong></p>
-<p align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/tv-dark.png" />
-  <img width="720" alt="VFiles on Android TV" src="docs/screenshots/tv-light.png" />
-</picture>
-</p>
-
-## 📥 Download and updates
-
-<p align="center">
-  <a href="https://victor-root.github.io/Omnify/add?url=https%3A%2F%2Fgithub.com%2FVictor-root%2FVFiles"><img src="https://victor-root.github.io/Omnify/assets/get-it-on-omnify.svg" alt="Get it on Omnify"/></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<a href="https://github.com/Victor-root/VFiles/releases"><img src="docs/badges/get-it-on-github.svg" alt="Get it on GitHub"/></a>
-</p>
-
-## ✨ What this fork changes
-
-### 🧩 Rebuilt in Jetpack Compose
-- The whole interface is rebuilt in Jetpack Compose and Material 3: neutral backgrounds, a red accent by default, settings choices in bottom sheets and grouped action menus.
-- Faster startup and smoother scrolling of large folders, with screens opening inside the app.
-- Requires **Android 8.0 or newer**.
-
-### 🖼️ Gallery, music, video and PDF built in
-- **Gallery** in the sidebar: photos and videos by day or month, albums of folders, and a full screen viewer.
-- **Music player**: songs, albums and artists, with background playback controlled from the notification. Add it to the sidebar from Settings → Standard folders.
-- **Video player** and **PDF viewer** (page by page or fit to width, pinch to zoom, go to page).
-
-### 🔑 Shizuku support
-- With [Shizuku](https://shizuku.rikka.app/) (or Sui), Android/data and Android/obb can be browsed without root.
-- One tap **"Grant with Shizuku"** gives the access to all files, even on TVs whose settings can't give it.
-
-### 📺 Android TV support
-- Full D-pad navigation: the sidebar, toolbar and file lists are reachable and highlight correctly with a remote.
-- A refresh button in the header, the menu key opens menus, left opens the sidebar, and choice dialogs focus the current choice.
-
-### 🚀 First-launch onboarding
-- Asks up front for the permissions the app needs (all-files access, notifications, installing apps), laid out as tiles on TVs.
-- Where only adb can give the access to all files, it shows the exact command, or the Shizuku button when Shizuku is running.
-
-### 💾 Removable storage (SD card / USB)
-- SD cards and USB drives **appear automatically in the sidebar** when plugged in, with no "Add storage" step.
-- **Rename** a volume and choose its **icon**; USB or SD is detected automatically.
-- The partitions of one drive are grouped under a single **"USB drive" / "SD card"** header.
-- **Eject** shortcut, and the free space refreshes live.
-
-### 🎯 Default apps and file operations
-- **Settings → Default apps**: pick which app opens images, audio, video, PDF and text, VFiles' own viewers included.
-- During copies, moves and archive operations, a toolbar button shows the live progress of each file.
-
-### 🔒 Privacy & performance
-- **Firebase (Analytics + Crashlytics) removed entirely.** Nothing about your usage or crashes leaves the device, and the app starts faster.
-- Cloud backup and data extraction disabled.
-
-### 🎨 Interface
-- Status and navigation bar icons follow what is drawn behind them, the open drawer included.
-- Dark app bar in night mode, icons in the ⋮ menus, and a Material You drawer.
-- Long names wrap instead of being cut off; a ribbon marks bookmarked folders.
-- Optional **edge-to-edge display** (Settings → Interface): content scrolls behind the system bars. Off by default.
-
-### 🐛 Other fixes & polish
-- A clear message when a folder can't be opened.
-- Optional **encryption** for SMB shares, and a much faster scan for SMB servers on the local network.
-- Reorder the standard folders of the sidebar, with a drag or the D-pad.
-- Fixed a crash on tablets in landscape; Back at the root exits the app; long toolbar titles scroll.
-- Fork strings translated into **31 languages**.
-- App ID `fr.vroot.vfiles`, so it installs alongside the Play/F-Droid build of Material Files.
-
-## ⬆️ Updating VFiles
-
-- **Direct download**: install the latest APK from the [Releases page](https://github.com/Victor-root/VFiles/releases) over your current one. It's always signed with the same key, so your files and settings are kept.
-- **[Omnify](https://github.com/Victor-root/Omnify)**: my F-Droid client fork that installs and updates apps straight from their GitHub repo.
-
-The first time, the app opening the APK asks for permission to install unknown apps.
-
-## 🗂️ Making VFiles the default system file picker
-
-VFiles exposes **every backend it supports** through Android's file picker: local storage, SMB, FTP, SFTP and WebDAV shares, and the contents of archives all show up as folders in any app's "Open" or "Save" dialog.
-
-Android sends `ACTION_OPEN_DOCUMENT`, `ACTION_CREATE_DOCUMENT`, `ACTION_OPEN_DOCUMENT_TREE` and `ACTION_GET_CONTENT` to **DocumentsUI** (`com.google.android.documentsui`, or `com.android.documentsui` on AOSP-based ROMs). Disabling it makes VFiles the picker for every app. No root needed.
-
-### From the app, with Shizuku
-
-With [Shizuku](https://shizuku.rikka.app/) running, turn on **VFiles as the default file picker** in the settings. VFiles explains what will happen first, and turning the option off restores the picker as it was. If the picker was removed with `pm uninstall --user 0`, the option shows as on, and turning it off brings the picker back.
-
-**Turn the option off before uninstalling VFiles.** Android doesn't turn its picker back on by itself, so no app could pick files anymore. To repair that, reinstall VFiles and turn the option off, or run the commands below.
-
-### From a computer, with ADB
-
-```sh
-# Make VFiles the default picker (the second line is for AOSP-based ROMs,
-# the third for ROMs with an overlay module; ignore errors for missing ones)
-adb shell pm disable-user --user 0 com.google.android.documentsui
-adb shell pm disable-user --user 0 com.android.documentsui
-adb shell pm disable-user --user 0 com.google.android.overlay.modules.documentsui
-
-# Restore the system picker
-adb shell pm enable com.google.android.documentsui
-adb shell pm enable com.android.documentsui
-adb shell pm enable com.google.android.overlay.modules.documentsui
-```
-
-### Notes
-
-- The change survives reboots and only applies to the current user (usually user 0). Tested on **LineageOS** and other AOSP-based ROMs.
-- `ACTION_GET_CONTENT` and `ACTION_PICK` also reach apps like Drive or a gallery, so Android shows a chooser: pick VFiles and **Always**. Android remembers it per file type, so it may ask again for another type.
-- **Recent Android versions** (seen on Android 16): image and video requests through `ACTION_GET_CONTENT`, and all `ACTION_PICK_IMAGES` requests, get the system Photo Picker, which an app can't replace. Disabling `com.google.android.photopicker` brings back the older picker where it exists, whose **Browse** entry opens VFiles.
-- **Android TV:** DocumentsUI isn't installed, and a stub that does nothing shows up in the chooser. Pick VFiles and **Always**, or disable it with `adb shell pm disable-user --user 0 com.android.tv.frameworkpackagestubs`.
-- The other jobs of the system files app also go to VFiles: storage tiles in Settings, opening downloads, and folder access requests from apps made before Android 10.
-- **Archives** open like folders to pick a file inside, unless the app asks for the archive itself. Files inside archives are read-only.
-- **FTP and WebDAV** can only replace whole files, so apps writing part of a file get an error. SMB and SFTP don't have this limit.
-
-### 🔧 For ROM builders
-
-An opt-in `systemPicker` build variant, signed with the ROM's platform key, replaces DocumentsUI outright and returns the same storage URIs, so even apps that require them work. See [`docs/systempicker-integration.md`](docs/systempicker-integration.md). It doesn't affect a normal install.
+基于 [Material Files](https://github.com/zhanghai/MaterialFiles) 与 [VFiles](https://github.com/Victor-root/VFiles) 深度定制的 Android 开源文件管理器（包名 `app.personal.files`，支持 Android 8.0+，兼容手机、平板与 Android TV）。
 
 ---
 
-## About the original app ℹ️
+## 核心功能
 
-Material Files is an open-source Material Design file manager for Android 6.0+:
+### 界面与导航
+- **Material 3 界面**：保留原版简洁干净的视觉风格，支持 Material You 动态取色、深色/纯黑夜间模式、列表/网格切换与隐藏系统杂项文件夹。
+- **多标签页**：单标签时保持原版纯净顶栏；打开多个标签后右上角出现数字切换按钮，可弹出底部抽屉查看路径、切换、关闭或快捷新开本地与远程目录，每个标签独立记住滚动位置。
+- **平级分类与文件预览图**：侧边栏内置最近文件、下载、文档、安装包、压缩包和图库，几个常用分类与存储平级共用侧边栏并带顶部快速切换；分类列表支持图片、视频帧、音频封面、APK/XAPK/APKS 应用图标、PDF 首页以及常见办公文档与纯文本的缩略预览。
+- **搜索、排序与定位**：支持自然数字排序、单目录独立排序记忆，以及从分类或搜索结果一键定位到所在文件夹并高亮。
 
-- Material Design with attention to detail, and breadcrumb navigation.
-- Root support; view/extract/create common archives; FTP, SFTP, SMB and WebDAV.
-- Customisable colours and night mode (with optional true black).
-- Linux-aware (symbolic links, permissions and SELinux context) via real system calls rather than parsing `ls`, built on the Java NIO2 file API with `ViewModel`/`LiveData`.
+### 内置文件查看器
+可在 **设置 → 默认应用** 中自由选择使用内置查看器或外部应用：
+- **图片与媒体**：图片缩放浏览、左右滑动切图与聚合图库（含 PSD 与主流相机 RAW 轻量预览）；内置视频播放器与支持后台控制的音乐播放器。
+- **文档与表格**：支持 PDF（逐页/连续缩放）、Word/DOC/ODT/RTF、PPT/ODP、Excel/XLS/ODS/CSV/TSV 电子表格，以及 OFD（电子发票/公文）、XMind 思维导图、HTML、Markdown、EML/MHTML 网页邮件与 Jupyter Notebook。
+- **阅读与开发工具**：流畅阅读大体积 TXT、代码、日志与配置文件（支持自动识别编码、章节目录、语法高亮与编辑切换），支持 EPUB/MOBI/AZW3 电子书、CBZ/CBR/CB7/CBT 漫画、BT 种子、名片/日历、证书、SQLite 数据库、字体及十六进制查看。
+- **压缩包直览**：无需解压即可直接浏览 ZIP、7Z、RAR、TAR、ISO、XAPK 等压缩包并预览内部文件。
 
-## 💭 Why this fork?
+### 远程存储与传输
+- **多协议挂载**：支持本地存储、外接 U 盘/SD 卡（配合 Shizuku 或 Root 可访问 `Android/data`）、SMB、SFTP、FTP（含内置 FTP 服务器）、WebDAV、S3 兼容对象存储（B2、R2、OSS、COS、AWS、MinIO 等）、Google Drive 原生直连，以及 **夸克网盘 / 123 云盘 / UC 网盘 / 光鸭云盘** 原生挂载（支持网页/账密登录与导入 Token/Cookie、分片与秒传上传、流式/Range 预览下载及侧边栏容量展示）。
+- **跨存储传输**：支持任意存储间一键复制或移动（目标选择器内可直接新建文件夹），同服务器复制自动走服务端直拷。
+- **远程体验优化**：
+  - **目录缓存与预加载**：支持开关远程目录内存缓存（已浏览目录秒开并后台刷新，下拉可强制刷新），并可在设置中自选「直接跳转 / 等 300ms / 先加载 / 自定义时长」。
+  - **文件本地缓存**：预览过的远程与压缩包文件会按设定上限（默认 512 MB）缓存在本地，结合服务端下发的 MD5/ETag 去重，重复打开无需重新下载。
 
-Material Files is already an excellent app. This is **not** a competitor or a criticism of the original. I forked it to build a version tailored to **my own daily use**: mostly small UI-consistency improvements, bug fixes, and first-class **Android TV** support. Everything above sits on top of the original author's work, and all credit for the app itself goes to him.
+> 各云存储配置说明见 [docs/CLOUD_STORAGE_TODO.md](docs/CLOUD_STORAGE_TODO.md)；如需将本应用设为系统默认文件选择器（支持 Shizuku 或 ADB），参考应用内 **设置** 或 [docs/systempicker-integration.md](docs/systempicker-integration.md)。
 
-## 🙏 Credits & license
+---
 
-- **Original app and all of its core features:** [Hai Zhang](https://github.com/zhanghai) and contributors.
-- **This fork:** [Victor-root](https://github.com/Victor-root).
+## 本地构建
 
-Released under the **GNU General Public License v3.0**, the same license as the original. See [LICENSE](LICENSE).
+参考 [keystore.properties.example](keystore.properties.example) 配置签名后运行 `./gradlew :app:assembleRelease`（Windows 为 `.\gradlew.bat :app:assembleRelease`），产物输出至 `app/build/outputs/apk/release/`。
 
-```
-Copyright (C) 2018 Hai Zhang
-Copyright (C) 2024 Victor-root (fork modifications)
+---
 
-This program is free software: you can redistribute it and/or modify it
-under the terms of the GNU General Public License as published by the Free
-Software Foundation, either version 3 of the License, or (at your option)
-any later version. It is distributed WITHOUT ANY WARRANTY; see the GNU
-General Public License for more details.
-```
+## 致谢与许可
+
+基于 [Hai Zhang](https://github.com/zhanghai) 的 [Material Files](https://github.com/zhanghai/MaterialFiles) 与 [Victor-root](https://github.com/Victor-root) 的 [VFiles](https://github.com/Victor-root/VFiles) 开发，移除遥测与云备份。项目遵循 **GNU General Public License v3.0** 协议，详见 [LICENSE](LICENSE)。

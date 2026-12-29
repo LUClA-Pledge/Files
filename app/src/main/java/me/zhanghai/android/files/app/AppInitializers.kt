@@ -16,13 +16,19 @@ import me.zhanghai.android.files.ftpserver.ftpServerServiceNotificationTemplate
 import me.zhanghai.android.files.hiddenapi.HiddenApi
 import me.zhanghai.android.files.provider.FileSystemProviders
 import me.zhanghai.android.files.settings.Settings
+import me.zhanghai.android.files.storage.CloudDriveStorageAuthenticator
 import me.zhanghai.android.files.storage.FtpServerAuthenticator
+import me.zhanghai.android.files.storage.GoogleDriveStorageAuthenticator
+import me.zhanghai.android.files.storage.S3ServerAuthenticator
 import me.zhanghai.android.files.storage.SftpServerAuthenticator
 import me.zhanghai.android.files.storage.SmbServerAuthenticator
 import me.zhanghai.android.files.storage.StorageVolumeList
 import me.zhanghai.android.files.storage.WebDavServerAuthenticator
 import java.util.Properties
 import me.zhanghai.android.files.provider.ftp.client.Client as FtpClient
+import me.zhanghai.android.files.provider.clouddrive.CloudDriveClient
+import me.zhanghai.android.files.provider.gdrive.GoogleDriveClient
+import me.zhanghai.android.files.provider.s3.S3Client
 import me.zhanghai.android.files.provider.sftp.client.Client as SftpClient
 import me.zhanghai.android.files.provider.smb.client.Client as SmbClient
 import me.zhanghai.android.files.provider.webdav.client.Client as WebDavClient
@@ -63,6 +69,9 @@ private fun initializeFileSystemProviders() {
     SftpClient.authenticator = SftpServerAuthenticator
     SmbClient.authenticator = SmbServerAuthenticator
     WebDavClient.authenticator = WebDavServerAuthenticator
+    S3Client.authenticator = S3ServerAuthenticator
+    GoogleDriveClient.authenticator = GoogleDriveStorageAuthenticator
+    CloudDriveClient.authenticator = CloudDriveStorageAuthenticator
 }
 
 private fun initializeStateObjects() {

@@ -22,7 +22,10 @@ import at.bitfire.dav4jvm.exception.ServiceUnavailableException
 import at.bitfire.dav4jvm.exception.UnauthorizedException
 import at.bitfire.dav4jvm.property.webdav.CreationDate
 import at.bitfire.dav4jvm.property.webdav.GetContentLength
+import at.bitfire.dav4jvm.property.webdav.GetETag
 import at.bitfire.dav4jvm.property.webdav.GetLastModified
+import at.bitfire.dav4jvm.property.webdav.QuotaAvailableBytes
+import at.bitfire.dav4jvm.property.webdav.QuotaUsedBytes
 import at.bitfire.dav4jvm.property.webdav.ResourceType
 import java.io.IOException
 import java.io.InputStream
@@ -41,6 +44,7 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Route
+import java.util.concurrent.TimeUnit
 
 // See also https://github.com/miquels/webdavfs/blob/master/fuse.go
 object Client {
@@ -48,7 +52,8 @@ object Client {
         ResourceType.NAME,
         CreationDate.NAME,
         GetContentLength.NAME,
-        GetLastModified.NAME
+        GetLastModified.NAME,
+        GetETag.NAME
     )
 
     @Volatile
@@ -66,6 +71,11 @@ object Client {
                 val authenticatorInterceptor =
                     OkHttpAuthenticatorInterceptor(authenticator, authority)
                 client = okHttpClient.newBuilder()
+                    .connectTimeout(20, TimeUnit.SECONDS)
+                    .readTimeout(60, TimeUnit.SECONDS)
+                    .writeTimeout(120, TimeUnit.SECONDS)
+                    .pingInterval(30, TimeUnit.SECONDS)
+                    .retryOnConnectionFailure(true)
                     // Turn off follow redirects for PROPFIND.
                     .followRedirects(false)
                     .cookieJar(MemoryCookieJar())
@@ -107,6 +117,20 @@ object Client {
         }
         collectionMemberCache -= path
         LocalWatchService.onEntryDeleted(path as Java8Path)
+    }
+
+    @Throws(DavException::class)
+    fun copy(source: Path, target: Path, force: Boolean = false) {
+        if (source.authority != target.authority) {
+            throw IOException("Paths aren't on the same authority")
+        }
+        try {
+            DavResource(getClient(source.authority), source.url).copy(target.url, force) {}
+        } catch (e: IOException) {
+            throw e.toDavException()
+        }
+        collectionMemberCache -= target
+        LocalWatchService.onEntryCreated(target as Java8Path)
     }
 
     @Throws(DavException::class)
@@ -225,6 +249,23 @@ object Client {
             throw e.toDavException()
         }
         LocalWatchService.onEntryModified(path as Java8Path)
+    }
+
+    @Throws(DavException::class)
+    fun getQuota(path: Path): Pair<Long?, Long?>? {
+        val response = try {
+            findProperties(
+                DavResource(getClient(path.authority), path.url),
+                QuotaAvailableBytes.NAME,
+                QuotaUsedBytes.NAME
+            )
+        } catch (e: IOException) {
+            throw e.toDavException()
+        }
+        val available = response.quotaAvailableBytes?.takeIf { it >= 0L }
+        val used = response.quotaUsedBytes?.takeIf { it >= 0L }
+        if (available == null && used == null) return null
+        return available to used
     }
 
     @Throws(DavException::class)

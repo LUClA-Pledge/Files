@@ -14,16 +14,20 @@ import me.zhanghai.android.files.filelist.ArchiveType
 import me.zhanghai.android.files.filelist.FileSortOptions
 import me.zhanghai.android.files.filelist.FileViewType
 import me.zhanghai.android.files.filelist.OpenApkDefaultAction
+import me.zhanghai.android.files.filelist.RemoteDirectoryOpenMode
 import me.zhanghai.android.files.navigation.BookmarkDirectory
 import me.zhanghai.android.files.navigation.StandardDirectorySettings
 import me.zhanghai.android.files.provider.root.RootStrategy
 import me.zhanghai.android.files.storage.FileSystemRoot
 import me.zhanghai.android.files.storage.PrimaryStorageVolume
+import me.zhanghai.android.files.storage.RemoteStorageQuotaDisplayMode
+import me.zhanghai.android.files.storage.RemoteStorageQuotaIndicatorStyle
 import me.zhanghai.android.files.storage.Storage
 import me.zhanghai.android.files.storage.StorageVolumeCustomization
 import me.zhanghai.android.files.theme.NeutralAppBar
 import me.zhanghai.android.files.theme.custom.ThemeColor
 import me.zhanghai.android.files.theme.night.NightMode
+import me.zhanghai.android.files.viewer.pdf.PdfNightMode
 
 object Settings {
     val STORAGES: Setting<List<Storage>> =
@@ -51,10 +55,22 @@ object Settings {
             R.bool.pref_default_value_file_list_show_hidden_files
         )
 
+    val FILE_LIST_HIDE_SYSTEM_FOLDERS: Setting<Boolean> =
+        BooleanSetting(
+            R.string.pref_key_file_list_hide_system_folders,
+            R.bool.pref_default_value_file_list_hide_system_folders
+        )
+
     val FILE_LIST_VIEW_TYPE: Setting<FileViewType> =
         EnumSetting(
             R.string.pref_key_file_list_view_type, R.string.pref_default_value_file_list_view_type,
             FileViewType::class.java
+        )
+
+    val FILE_LIST_GRID_COLUMNS: Setting<Int> =
+        IntegerSetting(
+            R.string.pref_key_file_list_grid_columns,
+            R.integer.pref_default_value_file_list_grid_columns
         )
 
     val FILE_LIST_SORT_OPTIONS: Setting<FileSortOptions> =
@@ -193,6 +209,12 @@ object Settings {
             R.bool.pref_default_value_sidebar_add_storage_shown
         )
 
+    val SIDEBAR_HIDDEN_STORAGE_IDS: Setting<Set<String>> =
+        StringSetSetting(
+            R.string.pref_key_sidebar_hidden_storage_ids,
+            R.array.pref_default_value_sidebar_hidden_storage_ids
+        )
+
     val BOOKMARK_DIRECTORIES: Setting<List<BookmarkDirectory>> =
         ParcelValueSetting(R.string.pref_key_bookmark_directories, emptyList())
 
@@ -201,6 +223,12 @@ object Settings {
 
     val FILE_OPEN_DEFAULT_APPS: Setting<List<FileOpenDefaultApp>> =
         ParcelValueSetting(R.string.pref_key_file_open_default_apps, emptyList())
+
+    val PREFER_BUILT_IN_VIEWERS: Setting<Boolean> =
+        BooleanSetting(
+            R.string.pref_key_prefer_built_in_viewers,
+            R.bool.pref_default_value_prefer_built_in_viewers
+        )
 
     val ROOT_STRATEGY: Setting<RootStrategy> =
         EnumSetting(
@@ -230,6 +258,88 @@ object Settings {
         BooleanSetting(
             R.string.pref_key_read_remote_files_for_thumbnail,
             R.bool.pref_default_value_read_remote_files_for_thumbnail
+        )
+
+    val REMOTE_DIRECTORY_CACHE_ENABLED: Setting<Boolean> =
+        BooleanSetting(
+            R.string.pref_key_remote_directory_cache_enabled,
+            R.bool.pref_default_value_remote_directory_cache_enabled
+        )
+
+    val REMOTE_DIRECTORY_OPEN_MODE: Setting<RemoteDirectoryOpenMode> =
+        EnumSetting(
+            R.string.pref_key_remote_directory_open_mode,
+            R.string.pref_default_value_remote_directory_open_mode,
+            RemoteDirectoryOpenMode::class.java
+        )
+
+    val REMOTE_DIRECTORY_PRELOAD_CUSTOM_MS: Setting<Int> =
+        IntegerSetting(
+            R.string.pref_key_remote_directory_preload_custom_ms,
+            R.integer.pref_default_value_remote_directory_preload_custom_ms
+        )
+
+    val VIEWER_CACHE_MAX_MB: Setting<Int> =
+        IntegerSetting(
+            R.string.pref_key_viewer_cache_max_mb,
+            R.integer.pref_default_value_viewer_cache_max_mb
+        )
+
+    val HTML_VIEWER_FULLSCREEN: Setting<Boolean> =
+        BooleanSetting(
+            R.string.pref_key_html_viewer_fullscreen,
+            R.bool.pref_default_value_html_viewer_fullscreen
+        )
+
+    val VIDEO_AUTO_PLAY: Setting<Boolean> =
+        BooleanSetting(
+            R.string.pref_key_video_auto_play,
+            R.bool.pref_default_value_video_auto_play
+        )
+
+    val PDF_NIGHT_MODE: Setting<PdfNightMode> =
+        EnumSetting(
+            R.string.pref_key_pdf_night_mode,
+            R.string.pref_default_value_pdf_night_mode,
+            PdfNightMode::class.java
+        )
+
+    val REMOTE_STORAGE_QUOTA_ENABLED: Setting<Boolean> =
+        BooleanSetting(
+            R.string.pref_key_remote_storage_quota_enabled,
+            R.bool.pref_default_value_remote_storage_quota_enabled
+        )
+
+    val REMOTE_STORAGE_QUOTA_DISABLED_IDS: Setting<Set<String>> =
+        StringSetSetting(
+            R.string.pref_key_remote_storage_quota_disabled_ids,
+            R.array.pref_default_value_remote_storage_quota_disabled_ids
+        )
+
+    val REMOTE_STORAGE_QUOTA_PATHS: Setting<Set<String>> =
+        StringSetSetting(
+            R.string.pref_key_remote_storage_quota_paths,
+            R.array.pref_default_value_remote_storage_quota_paths
+        )
+
+    val REMOTE_STORAGE_QUOTA_DISPLAY_MODE: Setting<RemoteStorageQuotaDisplayMode> =
+        EnumSetting(
+            R.string.pref_key_remote_storage_quota_display_mode,
+            R.string.pref_default_value_remote_storage_quota_display_mode,
+            RemoteStorageQuotaDisplayMode::class.java
+        )
+
+    val REMOTE_STORAGE_QUOTA_INDICATOR_ENABLED: Setting<Boolean> =
+        BooleanSetting(
+            R.string.pref_key_remote_storage_quota_indicator_enabled,
+            R.bool.pref_default_value_remote_storage_quota_indicator_enabled
+        )
+
+    val REMOTE_STORAGE_QUOTA_INDICATOR_STYLE: Setting<RemoteStorageQuotaIndicatorStyle> =
+        EnumSetting(
+            R.string.pref_key_remote_storage_quota_indicator_style,
+            R.string.pref_default_value_remote_storage_quota_indicator_style,
+            RemoteStorageQuotaIndicatorStyle::class.java
         )
 
     val ONBOARDING_COMPLETED: Setting<Boolean> =

@@ -13,9 +13,11 @@ import kotlinx.parcelize.Parcelize
 import kotlinx.parcelize.WriteWith
 import me.zhanghai.android.files.provider.common.AbstractBasicFileAttributes
 import me.zhanghai.android.files.provider.common.BasicFileType
+import me.zhanghai.android.files.provider.common.ContentDigestAttributes
 import me.zhanghai.android.files.provider.common.EPOCH
 import me.zhanghai.android.files.provider.common.FileTimeParceler
 import me.zhanghai.android.files.provider.webdav.client.creationTime
+import me.zhanghai.android.files.provider.webdav.client.eTag
 import me.zhanghai.android.files.provider.webdav.client.isDirectory
 import me.zhanghai.android.files.provider.webdav.client.isSymbolicLink
 import me.zhanghai.android.files.provider.webdav.client.lastModifiedTime
@@ -28,8 +30,9 @@ internal data class WebDavFileAttributes(
     override val creationTime: @WriteWith<FileTimeParceler> FileTime,
     override val type: BasicFileType,
     override val size: Long,
-    override val fileKey: Parcelable
-) : AbstractBasicFileAttributes() {
+    override val fileKey: Parcelable,
+    override val contentETag: String? = null
+) : AbstractBasicFileAttributes(), ContentDigestAttributes {
     companion object {
         fun from(response: Response, path: WebDavPath): WebDavFileAttributes =
             when {
@@ -46,7 +49,8 @@ internal data class WebDavFileAttributes(
                     val size = response.size
                     val fileKey = path
                     WebDavFileAttributes(
-                        lastModifiedTime, lastAccessTime, creationTime, type, size, fileKey
+                        lastModifiedTime, lastAccessTime, creationTime, type, size, fileKey,
+                        response.eTag
                     )
                 }
                 response.isSymbolicLink -> {

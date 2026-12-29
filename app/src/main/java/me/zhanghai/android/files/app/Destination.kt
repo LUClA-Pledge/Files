@@ -61,6 +61,15 @@ class Navigator internal constructor(
     }
 
     /**
+     * Closes all screens above the root screen without finishing the activity.
+     */
+    fun popToRoot() {
+        if (entries.size > 1) {
+            entries.removeRange(1, entries.size)
+        }
+    }
+
+    /**
      * Closes the current screen, like a dialog, and opens [destination] in its place, or above it
      * for the screen of the activity itself.
      */

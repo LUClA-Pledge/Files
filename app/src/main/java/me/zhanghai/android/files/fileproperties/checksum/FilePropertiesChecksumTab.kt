@@ -6,9 +6,11 @@
 package me.zhanghai.android.files.fileproperties.checksum
 
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldLabelPosition
@@ -16,11 +18,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import java8.nio.file.Path
 import me.zhanghai.android.files.R
-import me.zhanghai.android.files.fileproperties.FilePropertiesItem
+import me.zhanghai.android.files.fileproperties.FilePropertiesMonospaceItem
 import me.zhanghai.android.files.fileproperties.FilePropertiesTab
 import me.zhanghai.android.files.ui.rememberTextFieldKeyboard
 
@@ -32,8 +35,9 @@ fun FilePropertiesChecksumTab(path: Path) {
     val compareState = rememberTextFieldState()
     FilePropertiesTab(stateful, onRefresh = viewModel::reload) { checksumInfo ->
         checksumInfo.checksums.forEach { (algorithm, checksum) ->
-            FilePropertiesItem(algorithm.nameRes, checksum)
+            FilePropertiesMonospaceItem(algorithm.nameRes, checksum)
         }
+        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
         ChecksumCompareField(compareState, checksumInfo)
     }
 }

@@ -16,6 +16,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
@@ -32,8 +33,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -50,12 +55,15 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerDefaults
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -123,6 +131,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import me.zhanghai.android.files.R
 import me.zhanghai.android.files.app.LocalNavigator
+import me.zhanghai.android.files.category.EmbeddedFileCategoryScreen
 import me.zhanghai.android.files.file.FileItem
 import me.zhanghai.android.files.file.fileSize
 import me.zhanghai.android.files.file.formatShort
@@ -162,6 +171,7 @@ import kotlin.math.max
 
 private const val SEARCH_DEBOUNCE_MILLIS = 1000L
 private const val EXIT_BACK_TIMEOUT_MILLIS = 2000L
+private const val MIN_PULL_TO_REFRESH_INDICATOR_MILLIS = 300L
 private val GRID_COLUMN_MIN_WIDTH = 180.dp
 
 @Composable
@@ -179,6 +189,10 @@ fun FileListScreen(controller: FileListController, viewModel: FileListViewModel)
     val pasteState by viewModel.pasteStateFlow.collectAsStateWithLifecycle()
     val searchState by viewModel.searchStateFlow.collectAsStateWithLifecycle()
     val isSearchViewExpanded by viewModel.searchViewExpandedFlow.collectAsStateWithLifecycle()
+    val pendingRemotePath by viewModel.pendingRemotePathFlow.collectAsStateWithLifecycle()
+    val tabs by viewModel.tabsFlow.collectAsStateWithLifecycle()
+    val activeTabId by viewModel.activeTabIdFlow.collectAsStateWithLifecycle()
+    val activeCategory by viewModel.activeCategoryFlow.collectAsStateWithLifecycle()
     val showHiddenFiles by Settings.FILE_LIST_SHOW_HIDDEN_FILES.flow.collectAsState()
     val isPersistentDrawerOpen by Settings.FILE_LIST_PERSISTENT_DRAWER_OPEN.flow.collectAsState()
 
@@ -196,6 +210,7 @@ fun FileListScreen(controller: FileListController, viewModel: FileListViewModel)
     val drawerFocusRequester = remember { FocusRequester() }
     val navigationIconFocusRequester = remember { FocusRequester() }
     var isSpeedDialExpanded by rememberSaveable { mutableStateOf(false) }
+    var isTabSwitcherShown by rememberSaveable { mutableStateOf(false) }
     val searchQueryState = rememberTextFieldState(viewModel.searchViewQuery)
     val isKeyboardMode = inputModeManager.inputMode == InputMode.Keyboard
 
@@ -217,6 +232,13 @@ fun FileListScreen(controller: FileListController, viewModel: FileListViewModel)
             if (query.isNotEmpty()) {
                 viewModel.search(query)
             }
+        }
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.remotePreloadErrors.collect { throwable ->
+            throwable.printStackTrace()
+            context.showToast(throwable.errorMessageRes)
         }
     }
 
@@ -254,6 +276,45 @@ fun FileListScreen(controller: FileListController, viewModel: FileListViewModel)
     var lastLoadedPath by remember { mutableStateOf(currentPath) }
     // It moves there in a newly opened folder, or back to the folder that was left in its parent.
     val isFileListLoaded = fileListStateful is Success
+    LaunchedEffect(controller.closeDrawerRequestId) {
+        if (controller.closeDrawerRequestId > 0 && !hasPersistentDrawer) {
+            if (drawerState.isOpen || drawerState.targetValue == DrawerValue.Open) {
+                drawerState.snapTo(DrawerValue.Closed)
+            }
+        }
+    }
+    LaunchedEffect(controller.locateRequestId, currentPath, isFileListLoaded, searchState.isSearching) {
+        val target = controller.pendingLocatePath ?: return@LaunchedEffect
+        if (!isFileListLoaded || searchState.isSearching) {
+            return@LaunchedEffect
+        }
+        val targetParent = target.parent
+        if (targetParent != null && targetParent != currentPath) {
+            return@LaunchedEffect
+        }
+        controller.pendingLocatePath = null
+        val list = viewModel.displayedFiles
+        val index = list.indexOfFirst { it.path == target }
+        if (index >= 0) {
+            withFrameNanos {}
+            val leadRows = if (viewType == FileViewType.GRID) 2 else 2
+            controller.gridState.scrollToItem((index - leadRows).coerceAtLeast(0))
+            withFrameNanos {}
+            val isVisible = controller.gridState.layoutInfo.visibleItemsInfo.any {
+                it.index == index
+            }
+            if (!isVisible) {
+                controller.gridState.scrollToItem(index)
+            }
+            controller.highlightedPath = target
+            delay(1600L)
+            if (controller.highlightedPath == target) {
+                controller.highlightedPath = null
+            }
+        } else {
+            context.showToast(R.string.file_list_locate_hidden_hint)
+        }
+    }
     LaunchedEffect(currentPath, isFileListLoaded) {
         if (!isFileListLoaded) {
             return@LaunchedEffect
@@ -348,54 +409,71 @@ fun FileListScreen(controller: FileListController, viewModel: FileListViewModel)
                 drawerState.targetValue == DrawerValue.Open
             },
             modifier = modifier.focusRequester(drawerFocusRequester),
-            contentPadding = contentPadding
+            contentPadding = contentPadding,
+            currentCategory = activeCategory,
+            onOpenCategory = if (pickOptions == null) controller::openCategory else null,
+            onOpenPathInNewTab = if (pickOptions == null) controller::openInNewTab else null,
+            onOpenCategoryInNewTab =
+                if (pickOptions == null) controller::openCategoryInNewTab else null
         )
     }
 
     val screen = @Composable {
-        FileListScaffold(
-            controller = controller,
-            viewModel = viewModel,
-            currentPath = currentPath,
-            breadcrumbData = breadcrumbData,
-            fileListStateful = fileListStateful,
-            files = files,
-            viewType = viewType,
-            sortOptions = sortOptions,
-            isViewSortPathSpecific = isViewSortPathSpecific,
-            pickOptions = pickOptions,
-            selectedFiles = selectedFiles,
-            pasteState = pasteState,
-            isSearching = searchState.isSearching,
-            isSearchViewExpanded = isSearchViewExpanded,
-            searchQueryState = searchQueryState,
-            showHiddenFiles = showHiddenFiles,
-            isSpeedDialExpanded = isSpeedDialExpanded,
-            onSpeedDialExpandedChange = { isSpeedDialExpanded = it },
-            onNavigationIconClick = { openDrawer() },
-            // A D-pad left from a file in the first column, or from the drawer button like in an
-            // empty folder, opens the drawer.
-            onLeftEdgeReached = {
-                if (!hasPersistentDrawer) {
-                    openDrawer()
-                }
-            },
-            // The focus would otherwise go to the top of the screen with the bar it was in.
-            onPasteBarGone = {
-                if (inputModeManager.inputMode == InputMode.Keyboard) {
-                    focusContent()
-                }
-            },
-            listFocusRequester = listFocusRequester,
-            focusTarget = focusTarget,
-            navigationIconFocusRequester = navigationIconFocusRequester,
-            persistentDrawer = if (hasPersistentDrawer) {
-                { drawerContent(it, PaddingValues()) }
-            } else {
-                null
-            },
-            isPersistentDrawerOpen = isPersistentDrawerOpen
-        )
+        val currentCategory = activeCategory
+        if (currentCategory != null && pickOptions == null) {
+            EmbeddedFileCategoryScreen(
+                category = currentCategory,
+                onSelectCategory = controller::openCategory,
+                onNavigationIconClick = { openDrawer() },
+                tabCount = tabs.size,
+                onOpenTabSwitcher = { isTabSwitcherShown = true },
+                onNewTab = controller::newTab,
+                isPreloadingRemote = pendingRemotePath != null
+            )
+        } else {
+            FileListScaffold(
+                controller = controller,
+                viewModel = viewModel,
+                currentPath = currentPath,
+                breadcrumbData = breadcrumbData,
+                fileListStateful = fileListStateful,
+                files = files,
+                viewType = viewType,
+                sortOptions = sortOptions,
+                isViewSortPathSpecific = isViewSortPathSpecific,
+                pickOptions = pickOptions,
+                selectedFiles = selectedFiles,
+                pasteState = pasteState,
+                isSearching = searchState.isSearching,
+                isSearchViewExpanded = isSearchViewExpanded,
+                isPreloadingRemote = pendingRemotePath != null,
+                tabCount = if (pickOptions == null) tabs.size else 1,
+                onOpenTabSwitcher = { isTabSwitcherShown = true },
+                searchQueryState = searchQueryState,
+                showHiddenFiles = showHiddenFiles,
+                isSpeedDialExpanded = isSpeedDialExpanded,
+                onSpeedDialExpandedChange = { isSpeedDialExpanded = it },
+                onNavigationIconClick = { openDrawer() },
+                // A D-pad left from a file in the first column, or from the drawer button like in an
+                // empty folder, opens the drawer.
+                onLeftEdgeReached = {
+                    if (!hasPersistentDrawer) {
+                        openDrawer()
+                    }
+                },
+                // The focus would otherwise go to the top of the screen with the bar it was in.
+                onPasteBarGone = {
+                    if (inputModeManager.inputMode == InputMode.Keyboard) {
+                        focusContent()
+                    }
+                },
+                listFocusRequester = listFocusRequester,
+                focusTarget = focusTarget,
+                navigationIconFocusRequester = navigationIconFocusRequester,
+                persistentDrawer = null,
+                isPersistentDrawerOpen = isPersistentDrawerOpen
+            )
+        }
     }
 
     Box(
@@ -410,7 +488,37 @@ fun FileListScreen(controller: FileListController, viewModel: FileListViewModel)
             .onKeyEvent(controller::onKeyShortcut)
     ) {
         if (hasPersistentDrawer) {
-            screen()
+            Row(modifier = Modifier.fillMaxSize()) {
+                AnimatedVisibility(
+                    visible = isPersistentDrawerOpen,
+                    enter = expandHorizontally(),
+                    exit = shrinkHorizontally()
+                ) {
+                    Row(modifier = Modifier.fillMaxHeight()) {
+                        Surface(
+                            modifier = Modifier
+                                .width(NAVIGATION_DRAWER_WIDTH)
+                                .fillMaxHeight()
+                                .windowInsetsPadding(
+                                    WindowInsets.displayCutout.only(WindowInsetsSides.Start)
+                                ),
+                            color = MaterialTheme.colorScheme.surface
+                        ) {
+                            drawerContent(
+                                Modifier.fillMaxHeight(),
+                                DrawerDefaults.windowInsets.only(WindowInsetsSides.Vertical)
+                                    .asPaddingValues()
+                            )
+                        }
+                        VerticalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        )
+                    }
+                }
+                Box(modifier = Modifier.weight(1f)) {
+                    screen()
+                }
+            }
         } else {
             NavigationModalDrawer(drawerState, drawerContent, content = screen)
         }
@@ -418,6 +526,20 @@ fun FileListScreen(controller: FileListController, viewModel: FileListViewModel)
 
     controller.dialog?.let { dialog ->
         FileListDialogHost(dialog, controller) { controller.dialog = null }
+    }
+
+    if (isTabSwitcherShown && pickOptions == null) {
+        FileListTabsBottomSheet(
+            tabs = tabs,
+            activeTabId = activeTabId,
+            onSelectTab = controller::switchTab,
+            onCloseTab = controller::closeTab,
+            onCloseOtherTabs = controller::closeOtherTabs,
+            onNewTab = controller::newTab,
+            onOpenPathInNewTab = controller::openInNewTab,
+            onOpenCategoryInNewTab = controller::openCategoryInNewTab,
+            onDismissRequest = { isTabSwitcherShown = false }
+        )
     }
 
     // At the start of the app, back has to be pressed twice in a row to leave it.
@@ -435,10 +557,14 @@ fun FileListScreen(controller: FileListController, viewModel: FileListViewModel)
         }
     }
     // Declared last, in increasing priority.
-    BackHandler(enabled = breadcrumbData.selectedIndex > 0) { viewModel.navigateUp() }
+    BackHandler(enabled = activeCategory == null && breadcrumbData.selectedIndex > 0) {
+        viewModel.navigateUp()
+    }
     BackHandler(enabled = isSearchViewExpanded) { controller.collapseSearch() }
     BackHandler(enabled = selectedFiles.isNotEmpty()) { controller.clearSelectedFiles() }
     BackHandler(enabled = isSpeedDialExpanded) { isSpeedDialExpanded = false }
+    BackHandler(enabled = isTabSwitcherShown) { isTabSwitcherShown = false }
+    BackHandler(enabled = pendingRemotePath != null) { viewModel.cancelPendingRemoteNavigation() }
     BackHandler(enabled = !hasPersistentDrawer && drawerState.isOpen) { closeDrawer() }
 }
 
@@ -482,6 +608,9 @@ private fun FileListScaffold(
     pasteState: PasteState,
     isSearching: Boolean,
     isSearchViewExpanded: Boolean,
+    isPreloadingRemote: Boolean,
+    tabCount: Int,
+    onOpenTabSwitcher: () -> Unit,
     searchQueryState: TextFieldState,
     showHiddenFiles: Boolean,
     isSpeedDialExpanded: Boolean,
@@ -506,13 +635,13 @@ private fun FileListScaffold(
     val isTelevision = remember(context) { context.isTelevision }
     // The list then scrolls behind the app bar, so that it only moves instead of resizing the list.
     val isListBehindAppBar = isEdgeToEdge && persistentDrawer == null && !isTelevision
-    // On touch screens, the drawer opens with a swipe, so that its button doesn't take the room of
-    // the title.
-    val hasDrawerButton = isTelevision || persistentDrawer != null
-    val isAppBarPinned =
-        !isListBehindAppBar || selectedFiles.isNotEmpty() || isSearchViewExpanded
+    // Always keep the navigation drawer button in the top app bar, matching original MaterialFiles.
+    val hasDrawerButton = true
+    // Keep the file list app bar pinned below the status bar instead of hiding on scroll.
+    val isAppBarPinned = true
     val speedDialFocusRequester = remember { FocusRequester() }
     val appBarState = rememberAppBarScrollState(gridState, isEnabled = !isAppBarPinned)
+    val appBarShadowElevation by animateDpAsState(if (isScrolled) 4.dp else 0.dp)
     LaunchedEffect(currentPath) { appBarState.offset = 0f }
     AppScaffold(
         modifier = Modifier.nestedScroll(appBarState.nestedScrollConnection),
@@ -521,7 +650,8 @@ private fun FileListScaffold(
             HideOnScrollTopBar(appBarState) {
                 Surface(
                     color = appBarColors.container,
-                    contentColor = appBarColors.content
+                    contentColor = appBarColors.content,
+                    shadowElevation = appBarShadowElevation
                 ) {
                     Column(
                         modifier = Modifier.windowInsetsPadding(
@@ -554,6 +684,8 @@ private fun FileListScaffold(
                                             isViewSortPathSpecific = isViewSortPathSpecific,
                                             pickOptions = pickOptions,
                                             showHiddenFiles = showHiddenFiles,
+                                            tabCount = tabCount,
+                                            onOpenTabSwitcher = onOpenTabSwitcher,
                                             colors = appBarColors,
                                             hasDrawerButton = hasDrawerButton,
                                             onNavigationIconClick = onNavigationIconClick,
@@ -607,6 +739,8 @@ private fun FileListScaffold(
                                 isReadOnly = isTelevision,
                                 onNavigateTo = controller::navigateTo,
                                 onCopyPath = controller::copyPath,
+                                onOpenInNewTab =
+                                    if (pickOptions == null) controller::openInNewTab else null,
                                 onOpenInNewTask = controller::openInNewTask,
                                 modifier = Modifier.weight(1f),
                                 // Aligned with the title, or right after the button.
@@ -619,6 +753,13 @@ private fun FileListScaffold(
                                     end = dimensionResource(R.dimen.screen_edge_margin_minus_12dp)
                                 ),
                                 isAfterButton = hasBreadcrumbDrawerButton
+                            )
+                        }
+                        if (isPreloadingRemote) {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.dp)
                             )
                         }
                     }
@@ -726,6 +867,8 @@ private fun FileListMainAppBar(
     isViewSortPathSpecific: Boolean,
     pickOptions: PickOptions?,
     showHiddenFiles: Boolean,
+    tabCount: Int,
+    onOpenTabSwitcher: () -> Unit,
     colors: FileListAppBarColors,
     hasDrawerButton: Boolean,
     onNavigationIconClick: () -> Unit,
@@ -751,8 +894,9 @@ private fun FileListMainAppBar(
         } else {
             APP_BAR_TITLE_START
         }
-        // The overflow menu, and the refresh button on a TV, always stay.
-        val fixedActionCount = if (isTelevision) 2 else 1
+        // The overflow menu, the tab button when >= 2 tabs are open, and the refresh button on TV.
+        val fixedActionCount =
+            (if (isTelevision) 2 else 1) + (if (pickOptions == null && tabCount >= 2) 1 else 0)
         val density = LocalDensity.current
         val foldableActionCount = (FOLDABLE_ACTION_COUNT downTo 0).firstOrNull { count ->
             val titleMaxWidth = maxWidth - titleStart -
@@ -811,6 +955,12 @@ private fun FileListMainAppBar(
                 onMenuShownChange = { isViewSortMenuShown = it },
                 hasButton = !isViewSortFolded
             )
+            if (pickOptions == null) {
+                ChromeTabCounterButton(
+                    tabCount = tabCount,
+                    onClick = onOpenTabSwitcher
+                )
+            }
             val viewSort = { isViewSortMenuShown = true }
             FileListOverflowMenu(
                 controller = controller,
@@ -1046,8 +1196,20 @@ private fun FileListContent(
 ) {
     // Hidden files aren't shown, so a folder with only them is empty too.
     val hasFiles = !files.isNullOrEmpty()
+    val hasFileList = files != null
     val isLoading = fileListStateful is Loading
-    val isRefreshing = isLoading && (hasFiles || isSearching)
+    var manualRefreshRequestId by remember { mutableIntStateOf(0) }
+    var isManualRefreshIndicatorHolding by remember { mutableStateOf(false) }
+    LaunchedEffect(currentPath) {
+        isManualRefreshIndicatorHolding = false
+    }
+    LaunchedEffect(manualRefreshRequestId) {
+        if (manualRefreshRequestId > 0) {
+            delay(MIN_PULL_TO_REFRESH_INDICATOR_MILLIS)
+            isManualRefreshIndicatorHolding = false
+        }
+    }
+    val isRefreshing = (isLoading && (hasFileList || isSearching)) || isManualRefreshIndicatorHolding
     // Kept from a folder to the next one, unlike the grid which is gone while a folder loads.
     val context = LocalContext.current
     val iconBitmapCache = remember(context) { IconBitmapCache(context) }
@@ -1062,7 +1224,11 @@ private fun FileListContent(
                 isRefreshing = isRefreshing,
                 state = pullToRefreshState,
                 enabled = !isTelevision,
-                onRefresh = controller::refresh
+                onRefresh = {
+                    manualRefreshRequestId++
+                    isManualRefreshIndicatorHolding = true
+                    controller.refresh()
+                }
             )
     ) {
         if (files != null) {
@@ -1094,7 +1260,7 @@ private fun FileListContent(
             )
         }
         AnimatedVisibility(
-            visible = isLoading && !(hasFiles || isSearching),
+            visible = isLoading && !(hasFileList || isSearching),
             modifier = Modifier
                 .align(Alignment.Center)
                 .padding(top = topPadding),
@@ -1181,6 +1347,7 @@ private fun FileGrid(
     val context = LocalContext.current
     val nameEllipsize by Settings.FILE_NAME_ELLIPSIZE.flow.collectAsState()
     val isAnimationEnabled by Settings.FILE_LIST_ANIMATION.flow.collectAsState()
+    val gridColumns by Settings.FILE_LIST_GRID_COLUMNS.flow.collectAsState()
     // Files appear with an animation when a new list is shown, not when it's only updated.
     val appearance = remember(currentPath, isSearching, viewType, sortOptions) {
         ListAppearance(isAnimationEnabled)
@@ -1195,7 +1362,11 @@ private fun FileGrid(
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val columnCount = when (viewType) {
                 FileViewType.LIST -> 1
-                FileViewType.GRID -> (maxWidth / GRID_COLUMN_MIN_WIDTH).toInt().coerceAtLeast(2)
+                FileViewType.GRID -> if (gridColumns in 2..4) {
+                    gridColumns
+                } else {
+                    (maxWidth / GRID_COLUMN_MIN_WIDTH).toInt().coerceAtLeast(2)
+                }
             }
             val contentPadding = PaddingValues(
                 top = topPadding,
@@ -1253,11 +1424,14 @@ private fun FileGrid(
                                 }
                             }
                     }
+                    val isHighlighted = controller.highlightedPath == file.path
                     when (viewType) {
                         FileViewType.LIST ->
                             FileListItem(
                                 file = file,
                                 isSelected = file in selectedFiles,
+                                isHighlighted = isHighlighted,
+                                isSearching = isSearching,
                                 isEnabled = isEnabled,
                                 isPicking = pickOptions != null,
                                 nameEllipsize = nameEllipsize,
@@ -1276,6 +1450,8 @@ private fun FileGrid(
                             FileGridItem(
                                 file = file,
                                 isSelected = file in selectedFiles,
+                                isHighlighted = isHighlighted,
+                                isSearching = isSearching,
                                 isEnabled = isEnabled,
                                 isPicking = pickOptions != null,
                                 onClick = { controller.onFileClick(file) },

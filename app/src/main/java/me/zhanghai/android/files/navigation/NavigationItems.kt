@@ -20,6 +20,8 @@ import me.zhanghai.android.files.R
 import me.zhanghai.android.files.about.AboutDestination
 import me.zhanghai.android.files.app.Destination
 import me.zhanghai.android.files.app.application
+import me.zhanghai.android.files.category.FileCategory
+import me.zhanghai.android.files.category.FileCategoryDestination
 import me.zhanghai.android.files.compat.getDescriptionCompat
 import me.zhanghai.android.files.compat.isPrimaryCompat
 import me.zhanghai.android.files.compat.pathCompat
@@ -99,6 +101,10 @@ private fun SidebarEntry.toNavigationItems(): List<NavigationItem> {
             when {
                 standardDirectory.isGallery -> LibraryItem(standardDirectory, GalleryDestination)
                 standardDirectory.isMusic -> LibraryItem(standardDirectory, MusicDestination)
+                standardDirectory.fileCategory != null -> CategoryNavigationItem(
+                    standardDirectory,
+                    standardDirectory.fileCategory!!
+                )
                 else -> StandardDirectoryItem(standardDirectory)
             }
         )
@@ -112,6 +118,12 @@ private fun SidebarEntry.toNavigationItems(): List<NavigationItem> {
 private abstract class PathItem(val path: Path) : NavigationItem() {
     override val checkedPath: Path
         get() = path
+
+    override val newTabTarget: NavigationNewTabTarget
+        get() = NavigationNewTabTarget.Directory(path)
+
+    override val hasEditAction: Boolean
+        get() = true
 
     override fun onClick(listener: Listener) {
         if (this is NavigationRoot) {
@@ -141,6 +153,9 @@ private class PathStorageItem(
 
     override fun getSubtitle(context: Context): String? =
         storage.linuxPath?.let { getStorageSubtitle(it, context) }
+
+    override val remoteStorageId: Long?
+        get() = if (storage.linuxPath == null) storage.id else null
 
     override fun onLongClick(listener: Listener): Boolean {
         listener.navigate(storage.createEditDestination())
@@ -299,6 +314,9 @@ private class StorageVolumeItem(
 
     override fun getName(context: Context): String = getTitle(context)
 
+    override val hasEditAction: Boolean
+        get() = storageVolume.uuidCompat != null
+
     // Long-press opens a small dialog to rename the volume, choose its icon, or eject it.
     override fun onLongClick(listener: Listener): Boolean {
         val uuid = storageVolume.uuidCompat ?: return false
@@ -417,6 +435,43 @@ private class AddStorageItem : NavigationItem() {
     }
 }
 
+// Top-level file category (Recent / Documents / APKs / Archives) sharing the main drawer.
+private class CategoryNavigationItem(
+    private val standardDirectory: StandardDirectory,
+    private val category: FileCategory
+) : NavigationItem() {
+    override val id: Long
+        get() = standardDirectory.id
+
+    override val iconRes: Int
+        @DrawableRes
+        get() = standardDirectory.iconRes
+
+    override val iconColor: NavigationIconColor?
+        get() = standardDirectory.iconColor
+
+    override val checkedCategory: FileCategory
+        get() = category
+
+    override val newTabTarget: NavigationNewTabTarget
+        get() = NavigationNewTabTarget.Category(category)
+
+    override val hasEditAction: Boolean
+        get() = true
+
+    override fun getTitle(context: Context): String = standardDirectory.getTitle(context)
+
+    override fun onClick(listener: Listener) {
+        listener.openCategory(category)
+        listener.closeNavigationDrawer()
+    }
+
+    override fun onLongClick(listener: Listener): Boolean {
+        listener.navigate(SidebarDestination)
+        return true
+    }
+}
+
 // A library of media in place of a standard directory, like the gallery.
 private class LibraryItem(
     private val standardDirectory: StandardDirectory,
@@ -509,6 +564,31 @@ private val defaultStandardDirectories: List<StandardDirectory>
 // @see android.os.Environment#STANDARD_DIRECTORIES
 private val DEFAULT_STANDARD_DIRECTORIES = listOf(
     StandardDirectory(
+        FileCategory.RECENT.iconRes, FileCategory.RECENT.titleRes,
+        FileCategory.RECENT.key, true,
+        FileCategory.RECENT.iconColor
+    ),
+    StandardDirectory(
+        R.drawable.download_icon_white_24dp, R.string.navigation_standard_directory_downloads,
+        Environment.DIRECTORY_DOWNLOADS, true,
+        NavigationIconColor.GREEN
+    ),
+    StandardDirectory(
+        FileCategory.DOCUMENTS.iconRes, FileCategory.DOCUMENTS.titleRes,
+        FileCategory.DOCUMENTS.key, true,
+        FileCategory.DOCUMENTS.iconColor
+    ),
+    StandardDirectory(
+        FileCategory.APKS.iconRes, FileCategory.APKS.titleRes,
+        FileCategory.APKS.key, true,
+        FileCategory.APKS.iconColor
+    ),
+    StandardDirectory(
+        FileCategory.ARCHIVES.iconRes, FileCategory.ARCHIVES.titleRes,
+        FileCategory.ARCHIVES.key, true,
+        FileCategory.ARCHIVES.iconColor
+    ),
+    StandardDirectory(
         R.drawable.gallery_icon_white_24dp, R.string.navigation_gallery,
         StandardDirectory.GALLERY_KEY, true,
         NavigationIconColor.PINK
@@ -520,32 +600,27 @@ private val DEFAULT_STANDARD_DIRECTORIES = listOf(
     ),
     StandardDirectory(
         R.drawable.camera_icon_white_24dp, R.string.navigation_standard_directory_dcim,
-        Environment.DIRECTORY_DCIM, true,
+        Environment.DIRECTORY_DCIM, false,
         NavigationIconColor.TEAL
     ),
     StandardDirectory(
         R.drawable.document_icon_white_24dp, R.string.navigation_standard_directory_documents,
-        Environment.DIRECTORY_DOCUMENTS, true,
+        Environment.DIRECTORY_DOCUMENTS, false,
         NavigationIconColor.GREY
     ),
     StandardDirectory(
         R.drawable.image_icon_white_24dp, R.string.navigation_standard_directory_pictures,
-        Environment.DIRECTORY_PICTURES, true,
+        Environment.DIRECTORY_PICTURES, false,
         NavigationIconColor.BLUE
     ),
     StandardDirectory(
         R.drawable.audio_icon_white_24dp, R.string.navigation_standard_directory_music,
-        Environment.DIRECTORY_MUSIC, true,
+        Environment.DIRECTORY_MUSIC, false,
         NavigationIconColor.ORANGE
     ),
     StandardDirectory(
-        R.drawable.download_icon_white_24dp, R.string.navigation_standard_directory_downloads,
-        Environment.DIRECTORY_DOWNLOADS, true,
-        NavigationIconColor.GREEN
-    ),
-    StandardDirectory(
         R.drawable.video_icon_white_24dp, R.string.navigation_standard_directory_movies,
-        Environment.DIRECTORY_MOVIES, true,
+        Environment.DIRECTORY_MOVIES, false,
         NavigationIconColor.PURPLE
     ),
     StandardDirectory(
@@ -620,9 +695,17 @@ private class BookmarkDirectoryItem(
 
     override fun getTitle(context: Context): String = bookmarkDirectory.name
 
+    override val hasRemoveAction: Boolean
+        get() = true
+
     override fun onLongClick(listener: Listener): Boolean {
         listener.navigate(EditBookmarkDirectoryDestination(bookmarkDirectory))
         return true
+    }
+
+    override fun onRemove(listener: Listener) {
+        BookmarkDirectories.remove(bookmarkDirectory)
+        listener.showToast(R.string.file_remove_bookmark_success)
     }
 }
 

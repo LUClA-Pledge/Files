@@ -24,12 +24,35 @@ import me.zhanghai.android.files.colorpicker.ColorPickerDialog
 import me.zhanghai.android.files.settings.Settings
 import me.zhanghai.android.files.theme.appColorScheme
 import me.zhanghai.android.files.ui.Preference
+import me.zhanghai.android.files.ui.SwitchPreference
 
 @Composable
 fun ThemeColorPreference() {
     val context = LocalContext.current
     val title = stringResource(R.string.settings_theme_color_title)
     val themeColor by Settings.THEME_COLOR.flow.collectAsState()
+    var lastFixedColor by rememberSaveable {
+        mutableStateOf(
+            if (themeColor != ThemeColor.DYNAMIC) themeColor else ThemeColor.COLOR_PRIMARY
+        )
+    }
+    if (themeColor != ThemeColor.DYNAMIC) {
+        lastFixedColor = themeColor
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val isDynamic = themeColor == ThemeColor.DYNAMIC
+        SwitchPreference(
+            title = stringResource(R.string.settings_dynamic_color_title),
+            summary = stringResource(R.string.settings_dynamic_color_summary),
+            icon = painterResource(R.drawable.palette_icon_white_24dp),
+            checked = isDynamic,
+            onCheckedChange = { enabled ->
+                Settings.THEME_COLOR.putValue(
+                    if (enabled) ThemeColor.DYNAMIC else lastFixedColor
+                )
+            }
+        )
+    }
     var isDialogShown by rememberSaveable { mutableStateOf(false) }
     Preference(
         title = title,
@@ -55,8 +78,8 @@ fun ThemeColorPreference() {
             title = title,
             colors = colors,
             hasLeadingDynamicColor = themeColors.first() == ThemeColor.DYNAMIC,
-            selectedIndex = themeColors.indexOf(themeColor),
-            defaultIndex = themeColors.indexOf(defaultThemeColor),
+            selectedIndex = themeColors.indexOf(themeColor).coerceAtLeast(0),
+            defaultIndex = themeColors.indexOf(defaultThemeColor).coerceAtLeast(0),
             onColorSelected = { Settings.THEME_COLOR.putValue(themeColors[it]) },
             onDismissRequest = { isDialogShown = false }
         )

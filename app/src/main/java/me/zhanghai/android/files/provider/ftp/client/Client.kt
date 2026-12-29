@@ -9,6 +9,7 @@ import java8.nio.file.Path as Java8Path
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.chrono.IsoChronology
@@ -81,10 +82,16 @@ object Client {
             ?: throw IOException("No password found for $authority")
         return authority.protocol.createClient().apply {
             configure(FTPClientConfig(""))
+            connectTimeout = CONNECT_TIMEOUT_MILLIS
+            defaultTimeout = IO_TIMEOUT_MILLIS
+            setDataTimeout(Duration.ofMillis(IO_TIMEOUT_MILLIS.toLong()))
+            controlKeepAliveTimeout = KEEP_ALIVE_INTERVAL_SECONDS
+            controlKeepAliveReplyTimeout = KEEP_ALIVE_REPLY_TIMEOUT_MILLIS
             // This has to be set before connect().
             controlEncoding = authority.encoding
             listHiddenFiles = true
             connect(authority.host, authority.port)
+            soTimeout = IO_TIMEOUT_MILLIS
             try {
                 if (!FTPReply.isPositiveCompletion(replyCode)) {
                     throwNegativeReplyCodeException()
@@ -333,6 +340,7 @@ object Client {
     ) : DelegateInputStream(inputStream) {
         @Throws(IOException::class)
         override fun close() {
+            var keepAlive = false
             try {
                 super.close()
                 if (!client.completePendingCommand()) {
@@ -340,9 +348,15 @@ object Client {
                     // decoding images) and it will result in an error reported here, but that's
                     // totally fine.
                     client.createNegativeReplyCodeException().printStackTrace()
+                } else {
+                    keepAlive = true
                 }
             } finally {
-                releaseClient(authority, client)
+                if (keepAlive) {
+                    releaseClient(authority, client)
+                } else {
+                    closeClient(client)
+                }
             }
         }
     }
@@ -354,14 +368,25 @@ object Client {
     ) : DelegateOutputStream(outputStream) {
         @Throws(IOException::class)
         override fun close() {
+            var keepAlive = false
             try {
                 super.close()
                 if (!client.completePendingCommand()) {
                     client.throwNegativeReplyCodeException()
                 }
+                keepAlive = true
             } finally {
-                releaseClient(authority, client)
+                if (keepAlive) {
+                    releaseClient(authority, client)
+                } else {
+                    closeClient(client)
+                }
             }
         }
     }
+
+    private const val CONNECT_TIMEOUT_MILLIS = 20_000
+    private const val IO_TIMEOUT_MILLIS = 60_000
+    private const val KEEP_ALIVE_INTERVAL_SECONDS = 30L
+    private const val KEEP_ALIVE_REPLY_TIMEOUT_MILLIS = 10_000
 }

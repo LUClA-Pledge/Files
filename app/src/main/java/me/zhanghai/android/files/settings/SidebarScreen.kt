@@ -247,6 +247,8 @@ private fun StandardDirectoryRow(
                 stringResource(R.string.settings_standard_directory_gallery_summary)
             standardDirectory.isMusic ->
                 stringResource(R.string.settings_standard_directory_music_summary)
+            standardDirectory.fileCategory != null ->
+                stringResource(R.string.settings_standard_directory_category_summary)
             else -> getExternalStorageDirectory(standardDirectory.relativePath)
         },
         iconRes = standardDirectory.iconRes,
@@ -275,12 +277,21 @@ private fun StorageRow(
         summary = storage.description,
         iconRes = storage.iconRes,
         iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
-        // Only the storages of the device can be hidden, the others are removed instead.
-        isShown = if (storage is DeviceStorage) entry.isShown else null,
-        onShownChange = if (storage is DeviceStorage) {
-            { Storages.replace(storage.copy_(isVisible = it)) }
-        } else {
-            null
+        isShown = entry.isShown,
+        onShownChange = { shown ->
+            val storageId = storage.id.toString()
+            if (storage is DeviceStorage) {
+                Storages.replace(storage.copy_(isVisible = shown))
+                val hiddenIds = Settings.SIDEBAR_HIDDEN_STORAGE_IDS.value
+                if (shown && storageId in hiddenIds) {
+                    Settings.SIDEBAR_HIDDEN_STORAGE_IDS.putValue(hiddenIds - storageId)
+                }
+            } else {
+                val hiddenIds = Settings.SIDEBAR_HIDDEN_STORAGE_IDS.value
+                Settings.SIDEBAR_HIDDEN_STORAGE_IDS.putValue(
+                    if (shown) hiddenIds - storageId else hiddenIds + storageId
+                )
+            }
         },
         onClick = { navigator.navigate(storage.createEditDestination()) },
         reorderableListState = reorderableListState,

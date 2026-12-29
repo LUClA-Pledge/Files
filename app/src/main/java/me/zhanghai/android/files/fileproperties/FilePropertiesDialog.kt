@@ -9,6 +9,7 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -16,6 +17,7 @@ import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -28,8 +30,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -70,6 +74,8 @@ private fun FilePropertiesDialogContent(file: FileItem, onDismissRequest: () -> 
     val pagerState = rememberPagerState { tabs.size }
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val pagerHeight = (configuration.screenHeightDp * 0.46f).dp.coerceIn(280.dp, 420.dp)
     val isTelevision = remember(context) { context.isTelevision }
     val refreshRequests = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
     BasicAlertDialog(onDismissRequest = onDismissRequest) {
@@ -89,6 +95,8 @@ private fun FilePropertiesDialogContent(file: FileItem, onDismissRequest: () -> 
                             .weight(1f)
                             .padding(end = 12.dp),
                         color = AlertDialogDefaults.titleContentColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.headlineSmall
                     )
                     // In place of pulling the tab, which needs touch.
@@ -99,26 +107,42 @@ private fun FilePropertiesDialogContent(file: FileItem, onDismissRequest: () -> 
                         ) { refreshRequests.tryEmit(Unit) }
                     }
                 }
-                PrimaryScrollableTabRow(
-                    selectedTabIndex = pagerState.currentPage,
-                    containerColor = Color.Transparent,
-                    edgePadding = 8.dp
-                ) {
+                val tabItems: @Composable () -> Unit = {
                     tabs.forEachIndexed { index, tab ->
                         Tab(
                             selected = index == pagerState.currentPage,
                             onClick = {
                                 coroutineScope.launch { pagerState.animateScrollToPage(index) }
                             },
-                            text = { Text(stringResource(tab.titleRes)) }
+                            text = {
+                                Text(
+                                    text = stringResource(tab.titleRes),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         )
                     }
+                }
+                if (tabs.size <= 4) {
+                    PrimaryTabRow(
+                        selectedTabIndex = pagerState.currentPage,
+                        containerColor = Color.Transparent,
+                        tabs = tabItems
+                    )
+                } else {
+                    PrimaryScrollableTabRow(
+                        selectedTabIndex = pagerState.currentPage,
+                        containerColor = Color.Transparent,
+                        edgePadding = 8.dp,
+                        tabs = tabItems
+                    )
                 }
                 HorizontalPager(
                     state = pagerState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f, fill = false)
+                        .height(pagerHeight)
                         .padding(top = 8.dp),
                     verticalAlignment = Alignment.Top
                 ) { page ->

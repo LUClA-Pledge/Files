@@ -53,8 +53,8 @@ data object AboutDestination : Destination {
     }
 }
 
-private val GITHUB_URI = "https://github.com/Victor-root/VFiles".toUri()
-private val AUTHOR_URI = "https://github.com/Victor-root".toUri()
+private val MATERIAL_FILES_URI = "https://github.com/zhanghai/MaterialFiles".toUri()
+private val VFILES_URI = "https://github.com/Victor-root/VFiles".toUri()
 
 @Composable
 private fun AboutScreen() {
@@ -85,11 +85,6 @@ private fun AboutScreen() {
                     subtitle = stringResource(R.string.app_version)
                 )
                 AboutItem(
-                    iconRes = R.drawable.github_icon_white_24dp,
-                    title = stringResource(R.string.about_github_title),
-                    onClick = { context.startActivitySafe(GITHUB_URI.createViewIntent()) }
-                )
-                AboutItem(
                     iconRes = R.drawable.text_file_icon_white_24dp,
                     title = stringResource(R.string.about_licenses_title),
                     onClick = { isLicensesDialogShown = true }
@@ -97,20 +92,21 @@ private fun AboutScreen() {
             }
             AboutCard {
                 Text(
-                    text = stringResource(R.string.about_author_title),
+                    text = stringResource(R.string.about_credits_title),
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     style = MaterialTheme.typography.titleSmall
                 )
                 AboutItem(
-                    iconRes = R.drawable.person_icon_white_24dp,
-                    title = stringResource(R.string.about_author_name_title),
-                    subtitle = stringResource(R.string.about_fork_subtitle),
-                    onClick = { context.startActivitySafe(AUTHOR_URI.createViewIntent()) }
+                    iconRes = R.drawable.github_icon_white_24dp,
+                    title = "Material Files",
+                    subtitle = "Hai Zhang",
+                    onClick = { context.startActivitySafe(MATERIAL_FILES_URI.createViewIntent()) }
                 )
                 AboutItem(
                     iconRes = R.drawable.github_icon_white_24dp,
-                    title = stringResource(R.string.about_author_github_title),
-                    onClick = { context.startActivitySafe(AUTHOR_URI.createViewIntent()) }
+                    title = "VFiles",
+                    subtitle = "Victor-root",
+                    onClick = { context.startActivitySafe(VFILES_URI.createViewIntent()) }
                 )
             }
         }

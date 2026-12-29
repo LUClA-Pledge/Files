@@ -24,6 +24,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "VFiles"
+rootProject.name = "Files"
 include(":app")
 include(":baselineprofile")

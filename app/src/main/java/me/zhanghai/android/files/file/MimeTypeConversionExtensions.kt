@@ -13,8 +13,21 @@ import me.zhanghai.android.files.util.asPathName
 
 fun MimeType.Companion.guessFromPath(path: String): MimeType {
     val fileName = path.asPathName().fileName ?: return DIRECTORY
+    val fileNameLower = fileName.lowercase()
+    if (fileNameLower in knownTextFileNames) {
+        return TEXT_PLAIN
+    }
     return guessFromExtension(fileName.asFileName().singleExtension)
 }
+
+private val knownTextFileNames = setOf(
+    "readme", "license", "copying", "notice", "authors", "contributors", "changelog", "changes",
+    "history", "todo", "makefile", "gnumakefile", "cmakelists.txt", "dockerfile", "containerfile",
+    "vagrantfile", "procfile", "gemfile", "rakefile", "podfile", "brewfile", "justfile",
+    "hosts", "fstab", "resolv", "passwd", "group", "shadow", "sudoers", "profile",
+    ".bashrc", ".zshrc", ".profile", ".bash_profile", ".zprofile", ".vimrc", ".gitconfig",
+    ".gitignore", ".gitattributes", ".editorconfig", ".npmrc", ".yarnrc", ".env"
+)
 
 fun MimeType.Companion.guessFromExtension(extension: String): MimeType {
     val extension = extension.lowercase()
@@ -52,13 +65,75 @@ private val extensionToMimeTypeOverrideMap = mapOf(
     "ibooks" to "application/x-ibooks+zip",
     "msg" to "application/vnd.ms-outlook",
     "mkd" to "text/markdown",
+    "md" to "text/markdown",
+    "markdown" to "text/markdown",
+    "tsv" to "text/tab-separated-values",
+    "mht" to "message/rfc822",
+    "mhtml" to "message/rfc822",
+    "kt" to "text/x-kotlin",
+    "kts" to "text/x-kotlin",
+    "gradle" to "text/x-groovy",
+    "toml" to "application/toml",
+    "rs" to "text/x-rust",
+    "go" to "text/x-go",
+    "sql" to "application/sql",
+    "dockerfile" to "text/plain",
+    "env" to "text/plain",
+    "gitignore" to "text/plain",
+    "db" to "application/vnd.sqlite3",
+    "sqlite" to "application/vnd.sqlite3",
+    "sqlite3" to "application/vnd.sqlite3",
+    "db3" to "application/vnd.sqlite3",
+    "cbz" to "application/vnd.comicbook+zip",
+    "cbr" to "application/vnd.comicbook-rar",
+    "cb7" to "application/x-cb7",
+    "cbt" to "application/x-cbt",
+    "ofd" to "application/ofd",
+    "xmind" to "application/vnd.xmind.workbook",
+    "cr3" to "image/x-canon-cr3",
+    "epub" to "application/epub+zip",
+    "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "ttf" to "font/ttf",
+    "otf" to "font/otf",
+    "ttc" to "font/collection",
     "conf" to "text/plain",
+    "cfg" to "text/plain",
     "ini" to "text/plain",
     "list" to "text/plain",
     "log" to "text/plain",
     "prop" to "text/plain",
+    "props" to "text/plain",
     "properties" to "text/plain",
-    "rc" to "text/plain"
+    "rc" to "text/plain",
+    "service" to "text/plain",
+    "socket" to "text/plain",
+    "timer" to "text/plain",
+    "rules" to "text/plain",
+    "repo" to "text/plain",
+    "desktop" to "text/plain",
+    "plist" to "text/plain",
+    "reg" to "text/plain",
+    "inf" to "text/plain",
+    "nix" to "text/plain",
+    "hcl" to "text/plain",
+    "tf" to "text/plain",
+    "tfvars" to "text/plain",
+    "lock" to "text/plain",
+    "sum" to "text/plain",
+    "mod" to "text/plain",
+    "cue" to "text/plain",
+    "m3u" to "text/plain",
+    "m3u8" to "text/plain",
+    "nfo" to "text/plain",
+    "diz" to "text/plain",
+    "srt" to "text/plain",
+    "ass" to "text/plain",
+    "ssa" to "text/plain",
+    "vtt" to "text/plain",
+    "lrc" to "text/plain",
+    "patch" to "text/x-diff",
+    "diff" to "text/x-diff"
 ).mapValues { it.value.asMimeType() }
 
 fun MimeType.Companion.forSpecialPosixFileType(type: PosixFileType): MimeType? =

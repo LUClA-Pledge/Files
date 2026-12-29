@@ -12,6 +12,8 @@ import coil3.gif.AnimatedImageDecoder
 import coil3.gif.GifDecoder
 import coil3.svg.SvgDecoder
 import me.zhanghai.android.files.app.application
+import me.zhanghai.android.files.category.CategoryThumbnailFetcher
+import me.zhanghai.android.files.category.CategoryThumbnailKeyer
 import me.zhanghai.android.files.gallery.GalleryMediaKeyer
 import me.zhanghai.android.files.gallery.GalleryThumbnailFetcher
 import me.zhanghai.android.files.music.MusicArtworkFetcher
@@ -29,12 +31,15 @@ fun initializeCoil() {
                 add(AppIconPackageNameFetcherFactory(application))
                 add(PathAttributesKeyer())
                 add(PathAttributesFetcher.Factory(application))
+                add(CategoryThumbnailKeyer())
+                add(CategoryThumbnailFetcher.Factory(application))
                 add(GalleryMediaKeyer())
                 add(GalleryThumbnailFetcher.Factory(application))
                 add(MusicTrackKeyer())
                 add(MusicArtworkFetcher.Factory(application))
                 add(PdfPageKeyer())
                 add(PdfPageFetcher.Factory(application))
+                add(PsdAndRawDecoder.Factory())
                 add(
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         AnimatedImageDecoder.Factory()

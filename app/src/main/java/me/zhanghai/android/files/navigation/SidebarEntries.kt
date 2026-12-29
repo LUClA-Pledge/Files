@@ -59,7 +59,8 @@ sealed class SidebarEntry {
             get() = Group.STORAGES
 
         override val isShown: Boolean
-            get() = storage.isVisible
+            get() = storage.isVisible &&
+                storage.id.toString() !in Settings.SIDEBAR_HIDDEN_STORAGE_IDS.value
 
         override fun getName(context: Context): String = storage.getName(context)
     }
@@ -87,7 +88,8 @@ object SidebarEntries {
     val flow: StateFlow<List<SidebarEntry>> = derivedStateFlow(
         Settings.SIDEBAR_BOOKMARKS_SHOWN.flow, Settings.STANDARD_DIRECTORY_SETTINGS.flow,
         Settings.STANDARD_DIRECTORY_ORDER.flow, Settings.STORAGES.flow,
-        Settings.SIDEBAR_ADD_STORAGE_SHOWN.flow, Settings.SIDEBAR_ORDER.flow
+        Settings.SIDEBAR_ADD_STORAGE_SHOWN.flow, Settings.SIDEBAR_HIDDEN_STORAGE_IDS.flow,
+        Settings.SIDEBAR_ORDER.flow
     ) { sidebarEntries }
 
     val value: List<SidebarEntry>

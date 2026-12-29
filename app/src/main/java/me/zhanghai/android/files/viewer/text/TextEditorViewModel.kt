@@ -14,131 +14,101 @@ import java8.nio.file.Path
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import me.zhanghai.android.files.app.application
 import me.zhanghai.android.files.filejob.FileJobService
-import me.zhanghai.android.files.provider.common.readAllBytes
-import me.zhanghai.android.files.provider.common.size
 import me.zhanghai.android.files.util.ActionState
 import me.zhanghai.android.files.util.DataState
 import me.zhanghai.android.files.util.isFinished
 import me.zhanghai.android.files.util.isReady
-import me.zhanghai.android.files.util.toError
-import me.zhanghai.android.files.util.toLoading
-import java.io.IOException
+import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 
 class TextEditorViewModel(file: Path) : ViewModel() {
     private val _file = MutableStateFlow(file)
     val file = _file.asStateFlow()
 
-    // Kept here instead of the saved instance state, which would be too large for long texts.
     val textFieldState = TextFieldState()
-
     val isTextChanged = MutableStateFlow(false)
+    val isEditMode = MutableStateFlow(false)
 
-    private val _bytesState = MutableStateFlow<DataState<ByteArray>>(DataState.Loading())
+    val encoding = MutableStateFlow<Charset>(StandardCharsets.UTF_8)
 
-    private var loadJob: Job? = null
-    private var reloadJob: Job? = null
-
-    init {
-        viewModelScope.launch {
-            _file.collectLatest {
-                loadJob?.cancel()?.also { loadJob = null }
-                reloadJob?.cancel()?.also { reloadJob = null }
-                loadJob = launch {
-                    mapFileToBytesState(it)
-                    if (isActive) {
-                        loadJob = null
-                    }
-                }
-            }
-        }
-    }
-
-    fun reload() {
-        viewModelScope.launch {
-            loadJob?.cancel()?.also { loadJob = null }
-            reloadJob?.cancel()?.also { reloadJob = null }
-            reloadJob = launch {
-                mapFileToBytesState(_file.value)
-                if (isActive) {
-                    reloadJob = null
-                }
-            }
-        }
-    }
-
-    private suspend fun mapFileToBytesState(file: Path) {
-        _bytesState.value = _bytesState.value.toLoading()
-        try {
-            val bytes = runInterruptible(Dispatchers.IO) {
-                val size = file.size()
-                if (size > MAX_FILE_SIZE) {
-                    throw FileTooLargeException("File size $size is too large")
-                }
-                file.readAllBytes()
-            }
-            currentCoroutineContext().ensureActive()
-            // Later loads keep the encoding, which the user may have chosen.
-            if (_bytesState.value.data == null) {
-                encoding.value = withContext(Dispatchers.Default) { bytes.detectCharset() }
-            }
-            _bytesState.value = DataState.Success(bytes)
-        } catch (e: CancellationException) {
-            e.printStackTrace()
-        } catch (e: Exception) {
-            _bytesState.value = _bytesState.value.toError(e)
-        }
-    }
-
-    val encoding = MutableStateFlow(StandardCharsets.UTF_8)
-
-    private val _textState = MutableStateFlow<DataState<String>>(DataState.Loading())
-    val textState = _textState.asStateFlow()
-
-    init {
-        viewModelScope.launch {
-            _bytesState.combine(encoding) { bytesState, encoding -> bytesState to encoding }
-                .collectLatest { (bytesState, encoding) ->
-                    when (bytesState) {
-                        is DataState.Loading -> _textState.value = _textState.value.toLoading()
-                        is DataState.Success -> {
-                            _textState.value = _textState.value.toLoading()
-                            try {
-                                val text = withContext(Dispatchers.Default) {
-                                    String(bytesState.data, encoding)
-                                }
-                                currentCoroutineContext().ensureActive()
-                                _textState.value = DataState.Success(text)
-                                if (!isTextChanged.value) {
-                                    setText(text)
-                                }
-                            } catch (e: CancellationException) {
-                                e.printStackTrace()
-                            } catch (e: Exception) {
-                                _textState.value = _textState.value.toError(e)
-                            }
-                        }
-                        is DataState.Error ->
-                            _textState.value = _textState.value.toError(bytesState.throwable)
-                    }
-                }
-        }
-    }
+    private val _documentState = MutableStateFlow<DataState<IndexedTextDocument>>(DataState.Loading())
+    val documentState = _documentState.asStateFlow()
 
     private val _writeFileState =
         MutableStateFlow<ActionState<Pair<Path, String>, Unit>>(ActionState.Ready())
     val writeFileState = _writeFileState.asStateFlow()
+
+    private var loadJob: Job? = null
+    private var currentDocument: IndexedTextDocument? = null
+    private var userSelectedCharset: Charset? = null
+
+    init {
+        loadDocument(overrideCharset = null)
+    }
+
+    fun reload() {
+        loadDocument(overrideCharset = userSelectedCharset)
+    }
+
+    fun selectEncoding(charset: Charset) {
+        userSelectedCharset = charset
+        encoding.value = charset
+        loadDocument(overrideCharset = charset)
+    }
+
+    private fun loadDocument(overrideCharset: Charset?) {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
+            _documentState.value = DataState.Loading()
+            try {
+                val doc = IndexedTextDocument.open(application, _file.value, overrideCharset)
+                currentDocument?.close()
+                currentDocument = doc
+                encoding.value = doc.charset
+                _documentState.value = DataState.Success(doc)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _documentState.value = DataState.Error(null, e)
+            }
+        }
+    }
+
+    fun enterEditMode(onResult: (Boolean) -> Unit) {
+        val doc = currentDocument ?: return onResult(false)
+        if (!doc.isEditable) {
+            onResult(false)
+            return
+        }
+        viewModelScope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching { doc.readAllTextForEdit() }.getOrNull()
+            }
+            if (text != null) {
+                if (!textFieldState.text.contentEquals(text)) {
+                    textFieldState.edit {
+                        replace(0, length, text)
+                        selection = TextRange.Zero
+                    }
+                }
+                isTextChanged.value = false
+                isEditMode.value = true
+                onResult(true)
+            } else {
+                onResult(false)
+            }
+        }
+    }
+
+    fun exitEditMode() {
+        isEditMode.value = false
+    }
 
     fun writeFile(path: Path, text: String, context: Context) {
         viewModelScope.launch {
@@ -149,17 +119,14 @@ class TextEditorViewModel(file: Path) : ViewModel() {
                 text.toByteArray(encoding.value)
             }
             FileJobService.write(path, bytes, context) { successful ->
-                if (successful) {
-                    loadJob?.cancel()?.also { loadJob = null }
-                    reloadJob?.cancel()?.also { reloadJob = null }
-                    _bytesState.value = DataState.Success(bytes)
-                }
                 _writeFileState.value = if (successful) {
                     ActionState.Success(argument, Unit)
                 } else {
-                    // The error will be toasted by service so we should never show it in UI, but we
-                    // need a non-null value here.
                     ActionState.Error(argument, Throwable())
+                }
+                if (successful) {
+                    isTextChanged.value = false
+                    loadDocument(overrideCharset = encoding.value)
                 }
             }
         }
@@ -172,19 +139,9 @@ class TextEditorViewModel(file: Path) : ViewModel() {
         }
     }
 
-    // Replaces the text unless it's the same, so that the cursor stays in place after saving.
-    private fun setText(text: String) {
-        if (!textFieldState.text.contentEquals(text)) {
-            textFieldState.edit {
-                replace(0, length, text)
-                selection = TextRange.Zero
-            }
-        }
-    }
-
-    class FileTooLargeException(message: String) : IOException(message)
-
-    companion object {
-        private const val MAX_FILE_SIZE = 1024 * 1024.toLong()
+    override fun onCleared() {
+        super.onCleared()
+        currentDocument?.close()
+        currentDocument = null
     }
 }

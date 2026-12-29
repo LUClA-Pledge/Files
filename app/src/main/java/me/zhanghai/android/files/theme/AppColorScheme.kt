@@ -41,9 +41,9 @@ fun appColorScheme(
         dynamicColorScheme(nightModeContext, isDark)
     } else {
         themeColorScheme(ContextCompat.getColor(nightModeContext, themeColor.resourceId), isDark)
+            .withNeutralColors(isDark)
     }
-    val neutralColorScheme = colorScheme.withNeutralColors(isDark)
-    return if (isDark && isBlack) neutralColorScheme.toBlack() else neutralColorScheme
+    return if (isDark && isBlack) colorScheme.toBlack() else colorScheme
 }
 
 /** The theme color as shown in the app bar, for what is outside of the app. */
@@ -85,11 +85,11 @@ private fun ColorScheme.withNeutralColors(isDark: Boolean): ColorScheme =
             outlineVariant = Color(0xFF3C4043),
             surfaceBright = Color(0xFF3C4043),
             surfaceDim = NEUTRAL_DARK_SURFACE,
-            surfaceContainerLowest = Color(0xFF0E0E0F),
-            surfaceContainerLow = Color(0xFF1B1B1C),
-            surfaceContainer = Color(0xFF202124),
-            surfaceContainerHigh = Color(0xFF2A2B2D),
-            surfaceContainerHighest = Color(0xFF35363A)
+            surfaceContainerLowest = Color(0xFF141517),
+            surfaceContainerLow = Color(0xFF252629),
+            surfaceContainer = Color(0xFF292A2D),
+            surfaceContainerHigh = Color(0xFF303134),
+            surfaceContainerHighest = Color(0xFF383A3E)
         )
     } else {
         copy(
@@ -114,7 +114,7 @@ private fun ColorScheme.withNeutralColors(isDark: Boolean): ColorScheme =
         )
     }
 
-private val NEUTRAL_DARK_SURFACE = Color(0xFF121212)
+private val NEUTRAL_DARK_SURFACE = Color(0xFF202124)
 
 /**
  * The scheme of the system, unless it doesn't follow the wallpaper, like on ColorOS whose dynamic

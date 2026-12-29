@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
@@ -116,6 +117,41 @@ fun LazyGridState.asFastScrollable(): FastScrollable =
             scrollToItem(
                 scrollOffset / rowHeight * columnCount, scrollOffset % rowHeight
             )
+        }
+    }
+
+fun LazyListState.asFastScrollable(): FastScrollable =
+    object : FastScrollable {
+        override val scrollFraction: Float
+            get() {
+                val total = layoutInfo.totalItemsCount
+                if (total <= 1) {
+                    val itemSize = layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 0
+                    val max = (itemSize - layoutInfo.viewportSize.height).coerceAtLeast(0)
+                    return if (max > 0) (firstVisibleItemScrollOffset.toFloat() / max).coerceIn(0f, 1f) else 0f
+                }
+                val avgItemSize = layoutInfo.visibleItemsInfo.firstOrNull()?.size?.coerceAtLeast(1) ?: 1
+                val subProgress = (firstVisibleItemScrollOffset.toFloat() / avgItemSize).coerceIn(0f, 1f)
+                return ((firstVisibleItemIndex + subProgress) / (total - 1)).coerceIn(0f, 1f)
+            }
+
+        override val canScroll: Boolean
+            get() = canScrollForward || canScrollBackward
+
+        override val isScrollInProgress: Boolean
+            get() = this@asFastScrollable.isScrollInProgress
+
+        override suspend fun scrollToFraction(fraction: Float) {
+            val total = layoutInfo.totalItemsCount
+            if (total <= 0) return
+            if (total == 1) {
+                val itemSize = layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 0
+                val max = (itemSize - layoutInfo.viewportSize.height).coerceAtLeast(0)
+                scrollToItem(0, (fraction * max).roundToInt())
+                return
+            }
+            val target = (fraction * (total - 1)).roundToInt().coerceIn(0, total - 1)
+            scrollToItem(target)
         }
     }
 

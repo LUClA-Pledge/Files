@@ -77,6 +77,7 @@ libsu-service = { module = "com.github.topjohnwu.libsu:service", version = "6.0.
 # LicensesDialog 2.2.0 pulls in androidx.webkit and uses setForceDark() instead of correctly setting
 # colors.
 mina-core = { module = "org.apache.mina:mina-core", version = "2.2.10" }
+play-services-auth = { module = "com.google.android.gms:play-services-auth", version = "21.3.0" }
 shizuku-api = { module = "dev.rikka.shizuku:api", version.ref = "shizuku" }
 shizuku-provider = { module = "dev.rikka.shizuku:provider", version.ref = "shizuku" }
 # SMBJ 0.12.0 broke anonymous authentication: https://github.com/hierynomus/smbj/issues/792 , and

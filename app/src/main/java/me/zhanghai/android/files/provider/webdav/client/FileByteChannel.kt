@@ -53,7 +53,7 @@ class FileByteChannel(
                 resource.patchCompat(source, position) {}
             PatchSupport.NONE -> {
                 if (position != nextSequentialWritePosition) {
-                    throw IOException("Unsupported non-sequential write")
+                    throw UnsupportedOperationException("Unsupported non-sequential write")
                 }
                 val outputStream = sequentialWriteOutputStream
                     ?: resource.putCompat().also { sequentialWriteOutputStream = it }

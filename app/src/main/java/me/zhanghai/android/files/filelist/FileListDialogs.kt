@@ -70,6 +70,9 @@ sealed interface FileListDialog : Parcelable {
     class CreateArchive(val files: FileItemSet) : FileListDialog
 
     @Parcelize
+    class TransferToStorage(val files: FileItemSet, val isCopy: Boolean) : FileListDialog
+
+    @Parcelize
     class NavigateToPath(val path: @WriteWith<ParcelableParceler> Path) : FileListDialog
 
     @Parcelize
@@ -136,6 +139,14 @@ fun FileListDialogHost(
                 files = dialog.files,
                 hasFileWithName = controller::hasFileWithName,
                 onConfirm = controller::archive,
+                onDismissRequest = onDismissRequest
+            )
+        is FileListDialog.TransferToStorage ->
+            TransferToStorageDialog(
+                isCopy = dialog.isCopy,
+                onConfirmTarget = { targetDir ->
+                    controller.transferFilesToDirectory(dialog.files, targetDir, dialog.isCopy)
+                },
                 onDismissRequest = onDismissRequest
             )
         is FileListDialog.NavigateToPath ->

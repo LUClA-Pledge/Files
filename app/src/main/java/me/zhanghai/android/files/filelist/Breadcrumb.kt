@@ -53,6 +53,7 @@ fun Breadcrumb(
     isReadOnly: Boolean,
     onNavigateTo: (Path) -> Unit,
     onCopyPath: (Path) -> Unit,
+    onOpenInNewTab: ((Path) -> Unit)? = null,
     onOpenInNewTask: (Path) -> Unit,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(),
@@ -135,6 +136,15 @@ fun Breadcrumb(
                         ) {
                             dismiss()
                             onCopyPath(path)
+                        }
+                        if (onOpenInNewTab != null) {
+                            SheetItem(
+                                R.drawable.add_icon_white_24dp,
+                                stringResource(R.string.file_list_tabs_open_in_new_tab)
+                            ) {
+                                dismiss()
+                                onOpenInNewTab(path)
+                            }
                         }
                         SheetItem(
                             R.drawable.new_window_icon_control_normal_24dp,

@@ -61,6 +61,19 @@ internal object WebDavCopyMove {
             sourceResponse.isSymbolicLink ->
                 throw UnsupportedOperationException("Cannot copy symbolic links")
             else -> {
+                // Prefer zero-traffic server-side COPY when both paths belong to the same server.
+                if (source.authority == target.authority) {
+                    val copiedOnServer = try {
+                        Client.copy(source, target, copyOptions.replaceExisting)
+                        true
+                    } catch (_: DavException) {
+                        false
+                    }
+                    if (copiedOnServer) {
+                        copyOptions.progressListener?.invoke(sourceSize)
+                        return
+                    }
+                }
                 val sourceInputStream = try {
                     Client.get(source)
                 } catch (e: DavException) {

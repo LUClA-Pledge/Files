@@ -9,7 +9,9 @@ import android.content.Context
 import android.text.TextUtils
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
@@ -38,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,6 +81,7 @@ import me.zhanghai.android.files.file.iconRes
 import me.zhanghai.android.files.file.isApk
 import me.zhanghai.android.files.provider.archive.isArchivePath
 import me.zhanghai.android.files.provider.common.isEncrypted
+import me.zhanghai.android.files.settings.Settings
 import me.zhanghai.android.files.ui.MenuDivider
 import me.zhanghai.android.files.ui.MenuItem
 import me.zhanghai.android.files.ui.RoundedDropdownMenu
@@ -88,15 +92,20 @@ import me.zhanghai.android.files.ui.onMenuKey
 /** What the menu of a file can do. */
 interface FileItemActions {
     fun openFileWith(file: FileItem)
+    fun openFileInNewTab(file: FileItem)
+    fun openFileAsHex(file: FileItem)
+    fun locateFileInFolder(file: FileItem)
     fun cutFile(file: FileItem)
     fun copyFile(file: FileItem)
+    fun showCopyToStorageDialog(file: FileItem)
+    fun showMoveToStorageDialog(file: FileItem)
     fun confirmDeleteFile(file: FileItem)
     fun showRenameFileDialog(file: FileItem)
     fun extractFile(file: FileItem)
     fun showCreateArchiveDialog(file: FileItem)
     fun shareFile(file: FileItem)
     fun copyPath(file: FileItem)
-    fun addBookmark(file: FileItem)
+    fun toggleBookmark(file: FileItem)
     fun createShortcut(file: FileItem)
     fun showPropertiesDialog(file: FileItem)
 }
@@ -108,15 +117,9 @@ private const val DISABLED_ALPHA = 0.38f
 private const val STROKE_ALPHA = 0.12f
 private val ICON_SIZE = 24.dp
 
-// Folders are in the accent color, which makes them stand out among the files.
+// Keep original MaterialFiles neutral folder icons instead of tinting them with primary color.
 @Composable
-private fun fileIconColorFilter(file: FileItem): ColorFilter? {
-    if (file.mimeType != MimeType.DIRECTORY) {
-        return null
-    }
-    val color = MaterialTheme.colorScheme.primary
-    return remember(color) { ColorFilter.tint(color) }
-}
+private fun fileIconColorFilter(file: FileItem): ColorFilter? = null
 private val MENU_BUTTON_SIZE = 40.dp
 
 private val MENU_BUTTON_MARGIN_START =
@@ -130,6 +133,8 @@ private val MENU_BUTTON_MARGIN_START =
 fun FileListItem(
     file: FileItem,
     isSelected: Boolean,
+    isHighlighted: Boolean = false,
+    isSearching: Boolean = false,
     isEnabled: Boolean,
     isPicking: Boolean,
     nameEllipsize: TextUtils.TruncateAt,
@@ -145,7 +150,7 @@ fun FileListItem(
         modifier = modifier
             .fillMaxWidth()
             .height(72.dp)
-            .background(selectedBackgroundColor(isSelected))
+            .background(itemBackgroundColor(isSelected, isHighlighted))
             .focusRequester(controls.item)
             .focusProperties { right = controls.menu }
             .onMenuKey { if (isEnabled) controls.showMenu() }
@@ -183,6 +188,7 @@ fun FileListItem(
             file = file,
             isEnabled = isEnabled,
             isPicking = isPicking,
+            isSearching = isSearching,
             actions = actions,
             controls = controls,
             modifier = Modifier.padding(
@@ -198,6 +204,8 @@ fun FileListItem(
 fun FileGridItem(
     file: FileItem,
     isSelected: Boolean,
+    isHighlighted: Boolean = false,
+    isSearching: Boolean = false,
     isEnabled: Boolean,
     isPicking: Boolean,
     onClick: () -> Unit,
@@ -212,7 +220,7 @@ fun FileGridItem(
         modifier = modifier
             .padding(4.dp)
             .clip(shape)
-            .background(selectedBackgroundColor(isSelected), shape)
+            .background(itemBackgroundColor(isSelected, isHighlighted), shape)
             .focusRequester(controls.item)
             .focusProperties { right = controls.menu }
             .onMenuKey { if (isEnabled) controls.showMenu() }
@@ -260,6 +268,7 @@ fun FileGridItem(
                 file = file,
                 isEnabled = isEnabled,
                 isPicking = isPicking,
+                isSearching = isSearching,
                 actions = actions,
                 controls = controls,
                 modifier = Modifier.padding(end = iconMargin - 4.dp)
@@ -273,12 +282,19 @@ private fun Modifier.disabledAlpha(isEnabled: Boolean): Modifier =
     if (isEnabled) this else alpha(DISABLED_ALPHA)
 
 @Composable
-private fun selectedBackgroundColor(isSelected: Boolean): Color =
-    if (isSelected) {
-        MaterialTheme.colorScheme.primary.copy(alpha = SELECTED_ALPHA)
-    } else {
-        Color.Transparent
+private fun itemBackgroundColor(isSelected: Boolean, isHighlighted: Boolean): Color {
+    val targetColor = when {
+        isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = SELECTED_ALPHA)
+        isHighlighted -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+        else -> Color.Transparent
     }
+    val animatedColor by animateColorAsState(
+        targetValue = targetColor,
+        animationSpec = tween(durationMillis = if (isHighlighted) 240 else 650),
+        label = "fileItemHighlight"
+    )
+    return animatedColor
+}
 
 private class FileItemControls {
     val item = FocusRequester()
@@ -477,8 +493,7 @@ private fun FileGridThumbnail(file: FileItem, modifier: Modifier = Modifier) {
                 painter = painterResource(R.drawable.file_directory_icon),
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
-                // In the accent color like the icons of folders.
-                tint = MaterialTheme.colorScheme.primary
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
             return@Box
         }
@@ -527,6 +542,7 @@ private fun FileItemMenuButton(
     file: FileItem,
     isEnabled: Boolean,
     isPicking: Boolean,
+    isSearching: Boolean,
     actions: FileItemActions,
     controls: FileItemControls,
     modifier: Modifier = Modifier
@@ -565,7 +581,11 @@ private fun FileItemMenuButton(
             RoundedDropdownMenu(
                 expanded = controls.isMenuShown,
                 onDismissRequest = { controls.isMenuShown = false }
-            ) { FileItemMenuItems(file, isPicking, actions) { controls.isMenuShown = false } }
+            ) {
+                FileItemMenuItems(file, isPicking, isSearching, actions) {
+                    controls.isMenuShown = false
+                }
+            }
         }
     }
 }
@@ -574,6 +594,7 @@ private fun FileItemMenuButton(
 private fun FileItemMenuItems(
     file: FileItem,
     isPicking: Boolean,
+    isSearching: Boolean,
     actions: FileItemActions,
     dismiss: () -> Unit
 ) {
@@ -587,11 +608,33 @@ private fun FileItemMenuItems(
 
     val isReadOnly = file.path.fileSystem.isReadOnly
     val isArchivePath = file.path.isArchivePath
+    if (isSearching && file.path.parent != null) {
+        Item(
+            R.drawable.folder_icon_control_normal_24dp,
+            stringResource(R.string.file_item_action_locate_in_folder),
+            actions::locateFileInFolder
+        )
+        MenuDivider()
+    }
+    if (!isPicking && file.isListable) {
+        Item(
+            R.drawable.add_icon_white_24dp,
+            stringResource(R.string.file_list_tabs_open_in_new_tab),
+            actions::openFileInNewTab
+        )
+    }
     Item(
         R.drawable.open_with_icon_control_normal_24dp,
         stringResource(R.string.file_item_action_open_with),
         actions::openFileWith
     )
+    if (!file.attributes.isDirectory) {
+        Item(
+            R.drawable.file_code_icon,
+            stringResource(R.string.viewer_open_as_hex),
+            actions::openFileAsHex
+        )
+    }
     if (!isPicking || !isReadOnly) {
         MenuDivider()
     }
@@ -605,6 +648,18 @@ private fun FileItemMenuItems(
             R.drawable.copy_icon_control_normal_24dp,
             stringResource(if (isArchivePath) R.string.file_item_action_extract else R.string.copy),
             actions::copyFile
+        )
+        Item(
+            R.drawable.copy_icon_control_normal_24dp,
+            stringResource(R.string.file_transfer_copy_to_title),
+            actions::showCopyToStorageDialog
+        )
+    }
+    if (!isPicking && !isReadOnly) {
+        Item(
+            R.drawable.cut_icon_control_normal_24dp,
+            stringResource(R.string.file_transfer_move_to_title),
+            actions::showMoveToStorageDialog
         )
     }
     if (!isReadOnly) {
@@ -643,9 +698,22 @@ private fun FileItemMenuItems(
     )
     MenuDivider()
     if (file.attributes.isDirectory) {
+        val bookmarks by Settings.BOOKMARK_DIRECTORIES.flow.collectAsState()
+        val isBookmarked = bookmarks.any { it.path == file.path }
         Item(
-            R.drawable.bookmark_icon_control_normal_24dp,
-            stringResource(R.string.file_item_action_add_bookmark), actions::addBookmark
+            if (isBookmarked) {
+                R.drawable.delete_icon_control_normal_24dp
+            } else {
+                R.drawable.bookmark_icon_control_normal_24dp
+            },
+            stringResource(
+                if (isBookmarked) {
+                    R.string.file_item_action_remove_bookmark
+                } else {
+                    R.string.file_item_action_add_bookmark
+                }
+            ),
+            actions::toggleBookmark
         )
     }
     Item(

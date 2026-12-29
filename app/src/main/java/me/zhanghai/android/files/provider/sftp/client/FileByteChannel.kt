@@ -25,7 +25,8 @@ import java.util.concurrent.Future
 
 class FileByteChannel(
     private val file: RemoteFile,
-    isAppend: Boolean
+    isAppend: Boolean,
+    private val onConnectionBroken: () -> Unit = {}
 ) : AbstractFileByteChannel(isAppend) {
     override fun onReadAsync(position: Long, size: Int, timeoutMillis: Long): Future<ByteBuffer> =
         try {
@@ -60,16 +61,23 @@ class FileByteChannel(
 
     @Throws(IOException::class)
     override fun onWrite(position: Long, source: ByteBuffer) {
-        // I don't think we are using native or read-only ByteBuffer, so just call array() here.
+        // Split writes into 32 KiB chunks so SSH_FXP_WRITE packets never exceed OpenSSH's
+        // 256 KiB max packet limit.
+        val array = source.array()
+        val arrayOffset = source.arrayOffset()
+        var currentPosition = position
         try {
-            file.write(
-                position, source.array(), source.arrayOffset() + source.position(),
-                source.remaining()
-            )
+            while (source.hasRemaining()) {
+                val chunkSize = source.remaining().coerceAtMost(MAX_WRITE_CHUNK_SIZE)
+                file.write(
+                    currentPosition, array, arrayOffset + source.position(), chunkSize
+                )
+                source.position(source.position() + chunkSize)
+                currentPosition += chunkSize
+            }
         } catch (e: IOException) {
             throw e.maybeToSpecificException()
         }
-        source.position(source.limit())
     }
 
     @Throws(IOException::class)
@@ -99,8 +107,16 @@ class FileByteChannel(
                 closeSafe()
                 ClosedByInterruptException().apply { initCause(this@maybeToSpecificException) }
             }
+            this !is SFTPException || statusCode == Response.StatusCode.UNKNOWN -> {
+                onConnectionBroken()
+                this
+            }
             else -> this
         }
+
+    companion object {
+        private const val MAX_WRITE_CHUNK_SIZE = 32 * 1024
+    }
 
     @Throws(IOException::class)
     override fun onClose() {

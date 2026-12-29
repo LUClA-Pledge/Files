@@ -5,10 +5,14 @@
 
 package me.zhanghai.android.files.navigation
 
+import java8.nio.file.Path
 import me.zhanghai.android.files.settings.Settings
 import me.zhanghai.android.files.util.removeFirst
 
 object BookmarkDirectories {
+    fun containsPath(path: Path): Boolean =
+        Settings.BOOKMARK_DIRECTORIES.value.any { it.path == path }
+
     fun add(bookmarkDirectory: BookmarkDirectory) {
         val bookmarkDirectories = Settings.BOOKMARK_DIRECTORIES.value.toMutableList()
             .apply { add(bookmarkDirectory) }
@@ -31,5 +35,14 @@ object BookmarkDirectories {
         val bookmarkDirectories = Settings.BOOKMARK_DIRECTORIES.value.toMutableList()
             .apply { removeFirst { it.id == bookmarkDirectory.id } }
         Settings.BOOKMARK_DIRECTORIES.putValue(bookmarkDirectories)
+    }
+
+    fun removeByPath(path: Path): Boolean {
+        val bookmarkDirectories = Settings.BOOKMARK_DIRECTORIES.value.toMutableList()
+        val removed = bookmarkDirectories.removeAll { it.path == path }
+        if (removed) {
+            Settings.BOOKMARK_DIRECTORIES.putValue(bookmarkDirectories)
+        }
+        return removed
     }
 }

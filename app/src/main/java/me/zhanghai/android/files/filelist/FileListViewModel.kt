@@ -13,12 +13,16 @@ import java8.nio.file.DirectoryIteratorException
 import java8.nio.file.NoSuchFileException
 import java8.nio.file.Path
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -30,6 +34,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeoutOrNull
+import me.zhanghai.android.files.category.FileCategory
 import me.zhanghai.android.files.file.FileItem
 import me.zhanghai.android.files.file.loadFileItem
 import me.zhanghai.android.files.filelist.FileSortOptions.By
@@ -61,14 +67,324 @@ class FileListViewModel : ViewModel() {
     val pendingState: Parcelable?
         get() = trail.value!!.pendingState
 
-    private fun setTrail(trailData: TrailData) {
+    private var nextTabId = 1L
+
+    private val _tabsFlow = MutableStateFlow<List<FileListTab>>(emptyList())
+    val tabsFlow: StateFlow<List<FileListTab>>
+        get() = _tabsFlow
+    val tabs: List<FileListTab>
+        get() = _tabsFlow.value
+
+    private val _activeTabIdFlow = MutableStateFlow(0L)
+    val activeTabIdFlow: StateFlow<Long>
+        get() = _activeTabIdFlow
+    val activeTabId: Long
+        get() = _activeTabIdFlow.value
+
+    private val _activeCategoryFlow = MutableStateFlow<FileCategory?>(null)
+    val activeCategoryFlow: StateFlow<FileCategory?>
+        get() = _activeCategoryFlow
+    val activeCategory: FileCategory?
+        get() = _activeCategoryFlow.value
+
+    private val _pendingRemotePathFlow = MutableStateFlow<Path?>(null)
+    val pendingRemotePathFlow: StateFlow<Path?>
+        get() = _pendingRemotePathFlow
+    val pendingRemotePath: Path?
+        get() = _pendingRemotePathFlow.value
+
+    private val _remotePreloadErrors = MutableSharedFlow<Throwable>(extraBufferCapacity = 1)
+    val remotePreloadErrors: SharedFlow<Throwable>
+        get() = _remotePreloadErrors
+
+    private var pendingNavigationJob: Job? = null
+
+    fun cancelPendingRemoteNavigation() {
+        pendingNavigationJob?.cancel()
+        pendingNavigationJob = null
+        _pendingRemotePathFlow.value = null
+    }
+
+    private fun saveActiveDirectoryScroll(scrollIndex: Int, scrollOffset: Int) {
+        val currentId = _activeTabIdFlow.value
+        val currentList = _tabsFlow.value
+        val index = currentList.indexOfFirst { it.id == currentId }
+        if (index < 0) return
+        val content = currentList[index].content as? FileListTabContent.Directory ?: return
+        val updated = currentList.toMutableList()
+        updated[index] = currentList[index].copy(
+            content = content.copy(scrollIndex = scrollIndex, scrollOffset = scrollOffset)
+        )
+        _tabsFlow.value = updated
+    }
+
+    private fun updateActiveTabContent(content: FileListTabContent, openInNewTab: Boolean) {
+        if (openInNewTab || _tabsFlow.value.isEmpty()) {
+            val newTab = FileListTab(nextTabId++, content)
+            _tabsFlow.value = _tabsFlow.value + newTab
+            _activeTabIdFlow.value = newTab.id
+        } else {
+            val currentId = _activeTabIdFlow.value
+            val currentList = _tabsFlow.value
+            val index = currentList.indexOfFirst { it.id == currentId }
+            if (index >= 0) {
+                val updated = currentList.toMutableList()
+                updated[index] = currentList[index].copy(content = content)
+                _tabsFlow.value = updated
+            } else {
+                val newTab = FileListTab(nextTabId++, content)
+                _tabsFlow.value = currentList + newTab
+                _activeTabIdFlow.value = newTab.id
+            }
+        }
+    }
+
+    fun openCategory(category: FileCategory) {
+        cancelPendingRemoteNavigation()
+        clearSelectedFiles()
+        _activeCategoryFlow.value = category
+        updateActiveTabContent(FileListTabContent.Category(category), openInNewTab = false)
+    }
+
+    /**
+     * Opens [category] in a new tab, or switches to the existing tab if this category is already
+     * open (deduplicated). Returns `true` if a new tab was created, `false` if an existing tab was
+     * reused.
+     */
+    fun openCategoryInNewTab(
+        category: FileCategory,
+        currentScrollIndex: Int,
+        currentScrollOffset: Int
+    ): Boolean {
+        saveActiveDirectoryScroll(currentScrollIndex, currentScrollOffset)
+        cancelPendingRemoteNavigation()
+        clearSelectedFiles()
+        val existing = _tabsFlow.value.firstOrNull {
+            (it.content as? FileListTabContent.Category)?.category == category
+        }
+        if (existing != null) {
+            _activeTabIdFlow.value = existing.id
+            _activeCategoryFlow.value = category
+            return false
+        }
+        _activeCategoryFlow.value = category
+        updateActiveTabContent(FileListTabContent.Category(category), openInNewTab = true)
+        return true
+    }
+
+    fun openPathInNewTab(path: Path, currentScrollIndex: Int, currentScrollOffset: Int) {
+        saveActiveDirectoryScroll(currentScrollIndex, currentScrollOffset)
+        clearSelectedFiles()
+        setTrail(TrailData.of(path), openInNewTab = true)
+    }
+
+    fun switchTab(tabId: Long, currentScrollIndex: Int, currentScrollOffset: Int) {
+        if (tabId == _activeTabIdFlow.value) return
+        val target = _tabsFlow.value.firstOrNull { it.id == tabId } ?: return
+        saveActiveDirectoryScroll(currentScrollIndex, currentScrollOffset)
+        cancelPendingRemoteNavigation()
+        clearSelectedFiles()
+        _activeTabIdFlow.value = tabId
+        when (val content = target.content) {
+            is FileListTabContent.Category -> {
+                _activeCategoryFlow.value = content.category
+            }
+            is FileListTabContent.Directory -> {
+                _activeCategoryFlow.value = null
+                val restoredTrail = content.trail.withPendingState(
+                    FileListScrollState(content.scrollIndex, content.scrollOffset)
+                )
+                val cachedItems = if (restoredTrail.currentPath.isRemotePath &&
+                    Settings.REMOTE_DIRECTORY_CACHE_ENABLED.value
+                ) {
+                    RemoteDirectoryCache.get(restoredTrail.currentPath)
+                } else {
+                    null
+                }
+                commitTrail(
+                    trailData = restoredTrail,
+                    cachedItems = cachedItems,
+                    openInNewTab = false,
+                    syncTabContent = false
+                )
+            }
+        }
+    }
+
+    fun closeTab(tabId: Long, currentScrollIndex: Int, currentScrollOffset: Int) {
+        val currentList = _tabsFlow.value
+        if (currentList.size <= 1) return
+        val index = currentList.indexOfFirst { it.id == tabId }
+        if (index < 0) return
+        val isClosingActive = tabId == _activeTabIdFlow.value
+        val remaining = currentList.toMutableList().apply { removeAt(index) }
+        _tabsFlow.value = remaining
+        if (isClosingActive) {
+            val fallback = remaining[(index - 1).coerceAtLeast(0)]
+            cancelPendingRemoteNavigation()
+            clearSelectedFiles()
+            _activeTabIdFlow.value = fallback.id
+            when (val content = fallback.content) {
+                is FileListTabContent.Category -> {
+                    _activeCategoryFlow.value = content.category
+                }
+                is FileListTabContent.Directory -> {
+                    _activeCategoryFlow.value = null
+                    val restoredTrail = content.trail.withPendingState(
+                        FileListScrollState(content.scrollIndex, content.scrollOffset)
+                    )
+                    val cachedItems = if (restoredTrail.currentPath.isRemotePath &&
+                        Settings.REMOTE_DIRECTORY_CACHE_ENABLED.value
+                    ) {
+                        RemoteDirectoryCache.get(restoredTrail.currentPath)
+                    } else {
+                        null
+                    }
+                    commitTrail(
+                        trailData = restoredTrail,
+                        cachedItems = cachedItems,
+                        openInNewTab = false,
+                        syncTabContent = false
+                    )
+                }
+            }
+        } else {
+            saveActiveDirectoryScroll(currentScrollIndex, currentScrollOffset)
+        }
+    }
+
+    fun closeOtherTabs() {
+        val active = _tabsFlow.value.firstOrNull { it.id == _activeTabIdFlow.value } ?: return
+        _tabsFlow.value = listOf(active)
+    }
+
+    private fun setTrail(trailData: TrailData, openInNewTab: Boolean = false) {
+        cancelPendingRemoteNavigation()
+        val targetPath = trailData.currentPath
+        val hasCurrentTrail = trail.value != null
+        val isSamePath = !openInNewTab &&
+            _activeCategoryFlow.value == null &&
+            trail.value?.currentPath == targetPath
+        val cachedItems = if (targetPath.isRemotePath &&
+            Settings.REMOTE_DIRECTORY_CACHE_ENABLED.value &&
+            !searchState.isSearching
+        ) {
+            RemoteDirectoryCache.get(targetPath)
+        } else {
+            null
+        }
+        val timeoutMillis = Settings.REMOTE_DIRECTORY_OPEN_MODE.value.preloadTimeoutMillis(
+            Settings.REMOTE_DIRECTORY_PRELOAD_CUSTOM_MS.value
+        )
+        val shouldPreload = hasCurrentTrail &&
+            !isSamePath &&
+            targetPath.isRemotePath &&
+            !searchState.isSearching &&
+            cachedItems == null &&
+            (timeoutMillis == null || timeoutMillis > 0L)
+
+        if (shouldPreload) {
+            preloadAndSetTrail(trailData, timeoutMillis, openInNewTab)
+        } else {
+            commitTrail(trailData, cachedItems = cachedItems, openInNewTab = openInNewTab)
+        }
+    }
+
+    private fun commitTrail(
+        trailData: TrailData,
+        preloadedItems: List<FileItem>? = null,
+        cachedItems: List<FileItem>? = null,
+        inFlightDeferred: Deferred<List<FileItem>>? = null,
+        openInNewTab: Boolean = false,
+        syncTabContent: Boolean = true
+    ) {
         val path = trailData.currentPath
+        _activeCategoryFlow.value = null
+        if (syncTabContent) {
+            updateActiveTabContent(FileListTabContent.Directory(trailData), openInNewTab)
+        }
         if (trail.value?.currentPath != path) {
             _pathSettings.value = PathSettingsHolder(path)
         }
         trail.value = trailData
         // Each new trail lists its directory again, even if it's the same one.
-        loadFileList()
+        loadFileList(
+            preloadedItems = preloadedItems,
+            cachedItems = cachedItems,
+            inFlightDeferred = inFlightDeferred
+        )
+    }
+
+    private fun preloadAndSetTrail(
+        trailData: TrailData,
+        timeoutMillis: Long?,
+        openInNewTab: Boolean
+    ) {
+        val targetPath = trailData.currentPath
+        _pendingRemotePathFlow.value = targetPath
+        pendingNavigationJob = viewModelScope.launch {
+            val deferred = viewModelScope.async(Dispatchers.IO) {
+                runInterruptible { targetPath.loadDirectoryFileItems() }
+            }
+            var handedOff = false
+            try {
+                val outcome: Result<List<FileItem>>? = if (timeoutMillis == null) {
+                    try {
+                        Result.success(deferred.await())
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                } else {
+                    withTimeoutOrNull(timeoutMillis) {
+                        try {
+                            Result.success(deferred.await())
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Result.failure(e)
+                        }
+                    }
+                }
+
+                _pendingRemotePathFlow.value = null
+                pendingNavigationJob = null
+
+                when {
+                    outcome == null -> {
+                        // Timed out: navigate into target folder while reusing the in-flight load.
+                        handedOff = true
+                        commitTrail(
+                            trailData,
+                            inFlightDeferred = deferred,
+                            openInNewTab = openInNewTab
+                        )
+                    }
+                    outcome.isSuccess -> {
+                        val items = outcome.getOrThrow()
+                        if (Settings.REMOTE_DIRECTORY_CACHE_ENABLED.value) {
+                            RemoteDirectoryCache.put(targetPath, items)
+                        }
+                        commitTrail(
+                            trailData,
+                            preloadedItems = items,
+                            openInNewTab = openInNewTab
+                        )
+                    }
+                    else -> {
+                        outcome.exceptionOrNull()?.let { _remotePreloadErrors.tryEmit(it) }
+                    }
+                }
+            } finally {
+                if (!handedOff) {
+                    deferred.cancel()
+                    if (_pendingRemotePathFlow.value == targetPath) {
+                        _pendingRemotePathFlow.value = null
+                    }
+                }
+            }
+        }
     }
 
     fun navigateTo(lastState: Parcelable, path: Path) =
@@ -94,6 +410,7 @@ class FileListViewModel : ViewModel() {
         get() = _searchStateFlow.value
 
     fun search(query: String) {
+        cancelPendingRemoteNavigation()
         val searchState = searchState
         if (searchState.isSearching && searchState.query == query) {
             return
@@ -103,6 +420,7 @@ class FileListViewModel : ViewModel() {
     }
 
     fun stopSearching() {
+        cancelPendingRemoteNavigation()
         if (!searchState.isSearching) {
             return
         }
@@ -123,22 +441,37 @@ class FileListViewModel : ViewModel() {
 
     // Cancelling the previous loading right away ensures that its files are never shown for the
     // new path or search, even while it's still blocked on I/O.
-    private fun loadFileList() {
+    private fun loadFileList(
+        preloadedItems: List<FileItem>? = null,
+        cachedItems: List<FileItem>? = null,
+        inFlightDeferred: Deferred<List<FileItem>>? = null
+    ) {
         fileListJob?.cancel()
         directoryLoader = null
         val path = currentPath
         val searchState = searchState
         if (searchState.isSearching) {
+            inFlightDeferred?.cancel()
             _fileListFlow.value = Loading(emptyList())
             fileListJob = viewModelScope.launch { searchFiles(path, searchState.query) }
         } else {
-            _fileListFlow.value = Loading(null)
-            fileListJob = viewModelScope.launch { listFiles(path) }
+            _fileListFlow.value = when {
+                preloadedItems != null -> Success(preloadedItems)
+                cachedItems != null -> Loading(cachedItems)
+                else -> Loading(null)
+            }
+            fileListJob = viewModelScope.launch {
+                listFiles(path, preloadedItems, cachedItems, inFlightDeferred)
+            }
         }
     }
 
     fun reload() {
+        cancelPendingRemoteNavigation()
         val path = currentPath
+        if (path.isRemotePath) {
+            RemoteDirectoryCache.remove(path)
+        }
         if (path.isArchivePath) {
             path.archiveRefresh()
         }
@@ -151,12 +484,59 @@ class FileListViewModel : ViewModel() {
     }
 
     // Lists the files of the directory, and again whenever it changes while they are shown.
-    private suspend fun listFiles(path: Path): Unit = coroutineScope {
-        val loader = StatefulLoader(this) { path.loadDirectoryFileItems() }
-        directoryLoader = loader
-        launch { loader.flow.collect { _fileListFlow.value = it } }
-        loader.load()
-        path.loadOnChanges(_fileListFlow.subscriptionCount) { loader.load() }
+    private suspend fun listFiles(
+        path: Path,
+        preloadedItems: List<FileItem>? = null,
+        cachedItems: List<FileItem>? = null,
+        inFlightDeferred: Deferred<List<FileItem>>? = null
+    ): Unit = coroutineScope {
+        val loader = StatefulLoader(this) {
+            path.loadDirectoryFileItems().also { items ->
+                if (path.isRemotePath && Settings.REMOTE_DIRECTORY_CACHE_ENABLED.value) {
+                    RemoteDirectoryCache.put(path, items)
+                }
+            }
+        }
+        when {
+            preloadedItems != null -> {
+                directoryLoader = loader
+                loader.setValue(preloadedItems)
+                launch { loader.flow.collect { _fileListFlow.value = it } }
+            }
+            cachedItems != null -> {
+                directoryLoader = loader
+                loader.setValue(cachedItems)
+                loader.load()
+                launch { loader.flow.collect { _fileListFlow.value = it } }
+            }
+            inFlightDeferred != null -> {
+                launch {
+                    val items = try {
+                        inFlightDeferred.await()
+                    } catch (e: CancellationException) {
+                        inFlightDeferred.cancel()
+                        throw e
+                    } catch (e: Exception) {
+                        _fileListFlow.value = Failure(null, e)
+                        return@launch
+                    }
+                    if (path.isRemotePath && Settings.REMOTE_DIRECTORY_CACHE_ENABLED.value) {
+                        RemoteDirectoryCache.put(path, items)
+                    }
+                    directoryLoader = loader
+                    loader.setValue(items)
+                    loader.flow.collect { _fileListFlow.value = it }
+                }
+            }
+            else -> {
+                directoryLoader = loader
+                launch { loader.flow.collect { _fileListFlow.value = it } }
+                loader.load()
+            }
+        }
+        path.loadOnChanges(_fileListFlow.subscriptionCount) {
+            directoryLoader?.load()
+        }
     }
 
     private fun Path.loadDirectoryFileItems(): List<FileItem> =
@@ -311,21 +691,32 @@ class FileListViewModel : ViewModel() {
      * search results, which stay in the order they are found.
      */
     val displayedFileListFlow: StateFlow<List<FileItem>?> = combine(
-        _fileListFlow, sortOptionsFlow, Settings.FILE_LIST_SHOW_HIDDEN_FILES.flow, _searchStateFlow
-    ) { fileList, sortOptions, isShowingHiddenFiles, searchState ->
-        getDisplayedFiles(fileList, sortOptions, isShowingHiddenFiles, searchState)
+        _fileListFlow,
+        sortOptionsFlow,
+        Settings.FILE_LIST_SHOW_HIDDEN_FILES.flow,
+        Settings.FILE_LIST_HIDE_SYSTEM_FOLDERS.flow,
+        _searchStateFlow
+    ) { fileList, sortOptions, isShowingHiddenFiles, isHidingSystemFolders, searchState ->
+        getDisplayedFiles(
+            fileList, sortOptions, isShowingHiddenFiles, isHidingSystemFolders, searchState
+        )
     }
         // Only while collected, so that the file list is collected only while it's shown.
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), null)
     val displayedFiles: List<FileItem>
         get() = getDisplayedFiles(
-            fileListStateful, sortOptions, Settings.FILE_LIST_SHOW_HIDDEN_FILES.value, searchState
+            fileListStateful,
+            sortOptions,
+            Settings.FILE_LIST_SHOW_HIDDEN_FILES.value,
+            Settings.FILE_LIST_HIDE_SYSTEM_FOLDERS.value,
+            searchState
         ).orEmpty()
 
     private fun getDisplayedFiles(
         fileList: Stateful<List<FileItem>>,
         sortOptions: FileSortOptions,
         isShowingHiddenFiles: Boolean,
+        isHidingSystemFolders: Boolean,
         searchState: SearchState
     ): List<FileItem>? {
         // What was listed before isn't there anymore either.
@@ -336,10 +727,33 @@ class FileListViewModel : ViewModel() {
         if (!isShowingHiddenFiles) {
             files = files.filterNot { it.isHidden }
         }
+        if (isHidingSystemFolders && !searchState.isSearching && isExternalStorageRoot()) {
+            files = files.filterNot { isSystemOrClutterFolder(it) }
+        }
         if (!searchState.isSearching) {
             files = files.sortedWith(sortOptions.createComparator())
         }
         return files
+    }
+
+    private fun isExternalStorageRoot(): Boolean {
+        val current = trail.value?.currentPath ?: return false
+        val rootPath = android.os.Environment.getExternalStorageDirectory().path.trimEnd('/')
+        val currentStr = current.toString().trimEnd('/')
+        return currentStr == rootPath || currentStr == "/sdcard"
+    }
+
+    private fun isSystemOrClutterFolder(item: FileItem): Boolean {
+        if (!item.attributes.isDirectory) return false
+        val name = item.name
+        if (name.startsWith(".")) return true
+        val lower = name.lowercase()
+        if (lower in SYSTEM_CLUTTER_FOLDER_NAMES) return true
+        if (lower.startsWith("com.") || lower.startsWith("org.") || lower.startsWith("cn.")) {
+            return true
+        }
+        if (NEGATIVE_ID_FOLDER_REGEX.matches(name)) return true
+        return false
     }
 
     private val _pickOptionsFlow = MutableStateFlow<PickOptions?>(null)
@@ -450,3 +864,12 @@ private fun createBreadcrumbData(
     }
     return BreadcrumbData(paths, nameProducers, selectedIndex)
 }
+
+private val SYSTEM_CLUTTER_FOLDER_NAMES = setOf(
+    "android", "miui", "coloros", "heytap", "vivo", "oppo", "huawei", "honor",
+    "samsung", "lost.dir", "system volume information", "alivcdata", "apminsight",
+    "bnsdksimpledemo", "backups", "tencent", "ramdump", "autonavi", "amap",
+    "baidu", "did", "mipush", "tbs", "migu", "push"
+)
+
+private val NEGATIVE_ID_FOLDER_REGEX = Regex("^-?\\d{6,}$")

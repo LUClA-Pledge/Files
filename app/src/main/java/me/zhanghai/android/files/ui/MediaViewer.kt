@@ -9,10 +9,18 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -20,6 +28,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
@@ -40,26 +49,41 @@ import kotlin.math.abs
 
 // The pieces shared by the full screen viewers of photos and videos.
 
-/** An app bar over the media, opaque in the color of the app bar of the other screens. */
+/** An app bar over the media, with a translucent top gradient scrim matching modern galleries. */
 @Composable
 fun MediaViewerTopAppBar(
     title: String,
     subtitle: String?,
     actions: @Composable RowScope.() -> Unit
 ) {
-    val appColors = LocalAppColors.current
-    AppTopAppBar(
-        title = title,
-        subtitle = subtitle,
-        actions = actions,
-        colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = appColors.appBarContainer,
-            navigationIconContentColor = appColors.onAppBar,
-            titleContentColor = appColors.onAppBar,
-            actionIconContentColor = appColors.onAppBar,
-            subtitleContentColor = appColors.onAppBar
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color.Black.copy(alpha = 0.72f),
+                        Color.Black.copy(alpha = 0.34f),
+                        Color.Transparent
+                    )
+                )
+            )
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+            .padding(bottom = 14.dp)
+    ) {
+        AppTopAppBar(
+            title = title,
+            subtitle = subtitle,
+            actions = actions,
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = Color.Transparent,
+                navigationIconContentColor = Color.White,
+                titleContentColor = Color.White,
+                actionIconContentColor = Color.White,
+                subtitleContentColor = Color.White.copy(alpha = 0.78f)
+            )
         )
-    )
+    }
 }
 
 /**

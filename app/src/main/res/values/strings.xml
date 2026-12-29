@@ -6,7 +6,7 @@
   -->
 
 <resources>
-    <string name="app_name">VFiles</string>
+    <string name="app_name">Files</string>
     <string name="app_name_launcher">Files</string>
 
     <string name="clear_query">Clear query</string>
@@ -933,6 +933,7 @@
     <string name="about_version_title">Version</string>
     <string name="about_github_title">View on GitHub</string>
     <string name="about_licenses_title">Licenses</string>
+    <string name="about_credits_title">Based on</string>
     <string name="about_author_title">Author</string>
     <string name="about_author_name_title">Victor-root</string>
     <string name="about_fork_subtitle">Original by Hai Zhang</string>
@@ -962,4 +963,298 @@
     <string name="onboarding_install_apps_title">Install apps</string>
     <string name="onboarding_install_apps_description">Allow %1$s to install APK files directly. This lets you install apps from files you download or receive, without needing a third-party installer.</string>
     <string name="reorder_drag_handle">Move</string>
+
+    <string name="settings_prefer_built_in_viewers_title">Prefer built-in viewers</string>
+    <string name="settings_prefer_built_in_viewers_summary">Open supported formats directly in built-in viewers unless another default app is chosen</string>
+    <string name="settings_default_apps_markdown_html">Markdown / HTML</string>
+    <string name="settings_default_apps_spreadsheet">Spreadsheets (CSV / XLSX)</string>
+    <string name="settings_default_apps_document">Documents (DOCX / ODT / RTF)</string>
+    <string name="settings_default_apps_presentation">Presentations (PPTX / ODP)</string>
+    <string name="settings_default_apps_ebook">E-books (EPUB)</string>
+    <string name="settings_default_apps_comic">Comics (CBZ / CBR)</string>
+    <string name="settings_default_apps_database">SQLite Databases</string>
+    <string name="settings_default_apps_font">Fonts</string>
+
+    <string name="hex_viewer_title">Hex Viewer</string>
+    <string name="hex_viewer_jump_offset">Jump to offset (Hex)</string>
+    <string name="hex_viewer_invalid_offset">Invalid hexadecimal offset</string>
+    <string name="markdown_viewer_title">Markdown Viewer</string>
+    <string name="html_viewer_title">HTML Viewer</string>
+    <string name="eml_viewer_title">Email Viewer</string>
+    <string name="mhtml_viewer_title">Web Archive Viewer</string>
+    <string name="ipynb_viewer_title">Jupyter Notebook Viewer</string>
+    <string name="presentation_viewer_title">Presentation Viewer</string>
+    <string name="presentation_viewer_slides">Slides</string>
+    <string name="presentation_viewer_slide_count_format">%1$d slides</string>
+    <string name="torrent_viewer_title">Torrent Info</string>
+    <string name="vcard_viewer_title">Contacts (vCard)</string>
+    <string name="icalendar_viewer_title">Calendar (iCal)</string>
+    <string name="certificate_viewer_title">Certificate Viewer</string>
+    <string name="web_viewer_enable_js">Enable JavaScript</string>
+    <string name="web_viewer_disable_js">Disable JavaScript</string>
+    <string name="web_viewer_allow_network">Allow external resources</string>
+    <string name="web_viewer_block_network">Block external resources</string>
+    <string name="web_viewer_enter_fullscreen">Fullscreen mode</string>
+    <string name="table_viewer_title">Spreadsheet Viewer</string>
+    <string name="docx_viewer_title">Document Viewer</string>
+    <string name="epub_viewer_title">EPUB Reader</string>
+    <string name="epub_viewer_chapters">Chapters</string>
+    <string name="comic_viewer_title">Comic Reader</string>
+    <string name="comic_viewer_no_images">No images found in this comic archive</string>
+    <string name="comic_viewer_mode_paged">Paged mode</string>
+    <string name="comic_viewer_mode_strip">Vertical strip mode</string>
+    <string name="database_viewer_title">SQLite Viewer</string>
+    <string name="database_viewer_tables">Tables</string>
+    <string name="database_viewer_schema">Schema</string>
+    <string name="font_viewer_title">Font Preview</string>
+    <string name="font_viewer_sample_label">Sample text</string>
+
+    <string name="viewer_edit_source">Edit source</string>
+    <string name="viewer_open_as_hex">View as Hex</string>
+    <string name="viewer_previous_page">Previous</string>
+    <string name="viewer_next_page">Next</string>
+    <string name="viewer_previous_chapter">Prev chapter</string>
+    <string name="viewer_next_chapter">Next chapter</string>
+    <string name="viewer_font_larger">Increase font size</string>
+    <string name="viewer_font_smaller">Decrease font size</string>
+
+    <string name="text_editor_switch_to_edit">Edit mode</string>
+    <string name="text_editor_switch_to_highlight">Syntax highlight view</string>
+    <string name="text_editor_format_json">Format JSON</string>
+    <string name="text_editor_format_json_error">Invalid JSON</string>
+    <string name="text_editor_font_monospace">Monospace font</string>
+    <string name="text_editor_font_default">Default font</string>
+
+    <string name="file_transfer_copy_to_title">Copy to storage…</string>
+    <string name="file_transfer_move_to_title">Move to storage…</string>
+    <string name="file_transfer_copy_here">Copy here</string>
+    <string name="file_transfer_move_here">Move here</string>
+    <string name="file_transfer_all_storages">All storages</string>
+    <string name="file_transfer_no_subfolders">No subfolders in this folder</string>
+
+    <string name="settings_dynamic_color_title">Dynamic color</string>
+    <string name="settings_dynamic_color_summary">Follow system wallpaper colors (Material You)</string>
+    <string name="settings_standard_directory_category_summary">All matching files across device storage</string>
+
+    <string name="navigation_category_recent">Recent</string>
+    <string name="navigation_category_documents">Documents</string>
+    <string name="navigation_category_apks">APKs</string>
+    <string name="navigation_category_archives">Archives</string>
+    <string name="category_item_count">%1$d items</string>
+    <string name="category_search_hint">Search name or folder…</string>
+    <string name="category_sort_date">Newest first</string>
+    <string name="category_sort_size">Largest first</string>
+    <string name="category_sort_name">Name (A–Z)</string>
+    <string name="category_locate_folder">Locate in folder</string>
+
+    <string name="storage_presets_label">Quick presets</string>
+    <string name="storage_webdav_preset_jianguoyun">Jianguoyun</string>
+    <string name="storage_webdav_preset_infinicloud">InfiniCLOUD</string>
+    <string name="storage_webdav_preset_koofr">Koofr</string>
+    <string name="storage_webdav_preset_nextcloud">Nextcloud</string>
+    <string name="storage_webdav_preset_openlist">OpenList / AList</string>
+
+    <string name="storage_add_storage_s3_server">S3 / Backblaze B2 / R2</string>
+    <string name="storage_edit_s3_title_add">Add S3 Storage</string>
+    <string name="storage_edit_s3_title_edit">Edit S3 Storage</string>
+    <string name="storage_s3_preset_b2">Backblaze B2</string>
+    <string name="storage_s3_preset_r2">Cloudflare R2</string>
+    <string name="storage_s3_preset_oss">Aliyun OSS</string>
+    <string name="storage_s3_preset_cos">Tencent COS</string>
+    <string name="storage_s3_preset_aws">AWS S3</string>
+    <string name="storage_s3_preset_minio">MinIO</string>
+    <string name="storage_edit_s3_endpoint">Endpoint host</string>
+    <string name="storage_edit_s3_region">Region</string>
+    <string name="storage_edit_s3_bucket">Bucket</string>
+    <string name="storage_edit_s3_access_key">Access Key ID (B2 keyID)</string>
+    <string name="storage_edit_s3_secret_key">Secret Access Key (B2 applicationKey)</string>
+    <string name="storage_edit_s3_use_https">Use HTTPS</string>
+    <string name="storage_edit_s3_path_style">Path-style URL (recommended for B2 / R2 / MinIO)</string>
+    <string name="storage_edit_s3_endpoint_error_empty">Endpoint cannot be empty</string>
+    <string name="storage_edit_s3_bucket_error_empty">Bucket cannot be empty</string>
+    <string name="storage_edit_s3_access_key_error_empty">Access Key ID cannot be empty</string>
+    <string name="storage_edit_s3_secret_key_error_empty">Secret Access Key cannot be empty</string>
+
+    <string name="storage_add_storage_google_drive">Google Drive</string>
+    <string name="storage_google_drive_default_name">Google Drive</string>
+    <string name="storage_edit_google_drive_title_add">Add Google Drive</string>
+    <string name="storage_edit_google_drive_title_edit">Edit Google Drive</string>
+    <string name="storage_google_drive_account_label">Connected Google account</string>
+    <string name="storage_google_drive_sign_in">Sign in with Google</string>
+    <string name="storage_google_drive_reauthorize">Re-authorize Google account</string>
+    <string name="storage_google_drive_auth_cancelled">Google Drive authorization cancelled</string>
+    <string name="storage_google_drive_setup_hint">Uses Google Play Services AuthorizationClient. Ensure package %1$s and your signing SHA-1 are registered as an Android OAuth client in Google Cloud Console.</string>
+
+    <string name="storage_add_storage_quark_drive">Quark Drive</string>
+    <string name="storage_quark_drive_default_name">Quark Drive</string>
+    <string name="storage_edit_quark_drive_title_add">Add Quark Drive</string>
+    <string name="storage_edit_quark_drive_title_edit">Edit Quark Drive</string>
+
+    <string name="storage_add_storage_uc_drive">UC Drive</string>
+    <string name="storage_uc_drive_default_name">UC Drive</string>
+    <string name="storage_edit_uc_drive_title_add">Add UC Drive</string>
+    <string name="storage_edit_uc_drive_title_edit">Edit UC Drive</string>
+
+    <string name="storage_add_storage_pan123_drive">123 Pan</string>
+    <string name="storage_pan123_drive_default_name">123 Pan</string>
+    <string name="storage_edit_pan123_drive_title_add">Add 123 Pan</string>
+    <string name="storage_edit_pan123_drive_title_edit">Edit 123 Pan</string>
+
+    <string name="storage_add_storage_guangya_drive">GuangYa Drive</string>
+    <string name="storage_guangya_drive_default_name">GuangYa Drive</string>
+    <string name="storage_edit_guangya_drive_title_add">Add GuangYa Drive</string>
+    <string name="storage_edit_guangya_drive_title_edit">Edit GuangYa Drive</string>
+
+    <string name="storage_cloud_drive_account_label">Connected account</string>
+    <string name="storage_cloud_drive_tab_web_login">Web Login</string>
+    <string name="storage_cloud_drive_tab_password_login">Password</string>
+    <string name="storage_cloud_drive_tab_import_token">Import Token</string>
+    <string name="storage_cloud_drive_web_login_hint">Sign in on the official web page. Session credentials will be captured automatically once login finishes.</string>
+    <string name="storage_cloud_drive_open_web_login">Open Web Login</string>
+    <string name="storage_cloud_drive_web_login_title">Web Login</string>
+    <string name="storage_cloud_drive_extract_session">Capture</string>
+    <string name="storage_cloud_drive_account_input">Account / Phone / Email</string>
+    <string name="storage_cloud_drive_password_input">Password</string>
+    <string name="storage_cloud_drive_sign_in_and_save">Sign in &amp; Save</string>
+    <string name="storage_cloud_drive_cookie_label">Cookie</string>
+    <string name="storage_cloud_drive_cookie_hint">Paste browser Cookie containing __pus= / __puus=</string>
+    <string name="storage_cloud_drive_token_label">Access Token</string>
+    <string name="storage_cloud_drive_pan123_token_hint">Paste 123 Pan authorToken (Bearer prefix optional)</string>
+    <string name="storage_cloud_drive_guangya_token_hint">Paste GuangYa access_token (Bearer prefix optional)</string>
+    <string name="storage_cloud_drive_refresh_token_label">Refresh Token (optional)</string>
+    <string name="storage_cloud_drive_verify_and_save">Verify &amp; Save</string>
+
+    <string name="viewer_toggle_orientation">Toggle landscape / portrait</string>
+    <string name="text_reader_switch_to_read">Read mode</string>
+    <string name="text_reader_chapters">Chapters</string>
+    <string name="text_reader_jump_progress">Jump to progress</string>
+    <string name="text_reader_disable_highlight">Plain text view</string>
+    <string name="text_reader_enter_immersive">Immersive reading</string>
+    <string name="text_reader_exit_immersive">Exit immersive reading</string>
+    <string name="file_list_action_hide_system_folders">Hide system &amp; clutter folders</string>
+    <string name="file_item_action_locate_in_folder">Locate in folder</string>
+    <string name="file_list_locate_hidden_hint">Located file is hidden by current filter settings</string>
+
+    <string name="settings_viewer_cache_title">Remote &amp; archive viewer cache</string>
+    <string name="settings_viewer_cache_summary_format">Used %1$s / Limit %2$s</string>
+    <string name="settings_viewer_cache_summary_disabled_format">Used %1$s / Caching disabled</string>
+    <string name="settings_viewer_cache_dialog_hint">Cache opened remote &amp; archive files locally so reopening them skips re-downloading. Set to 0 to disable.</string>
+    <string name="settings_viewer_cache_limit_label">Max cache size</string>
+    <string name="settings_viewer_cache_limit_error">Enter a valid number (0 to 512 GB)</string>
+    <string name="settings_viewer_cache_clear">Clear cache</string>
+    <string name="settings_viewer_cache_cleared_format">Cleared %1$s of cache</string>
+    <string name="settings_html_viewer_fullscreen_title">Fullscreen HTML viewer</string>
+    <string name="settings_html_viewer_fullscreen_summary">Hide the title and system bars when opening HTML files; press Back to show the bar</string>
+    <string name="settings_remote_directory_cache_title">Cache remote directory listings</string>
+    <string name="settings_remote_directory_cache_summary">Keep recently visited remote folders in memory for instant reopening (pull to refresh)</string>
+    <string name="settings_remote_directory_open_mode_title">Remote folder opening mode</string>
+    <string name="settings_remote_directory_open_mode_immediate">Open immediately</string>
+    <string name="settings_remote_directory_open_mode_immediate_desc">Enter the folder right away and show a loading spinner</string>
+    <string name="settings_remote_directory_open_mode_wait_300ms">Wait 300 ms before opening</string>
+    <string name="settings_remote_directory_open_mode_wait_300ms_desc">Preload for up to 300 ms, then enter the folder if still loading</string>
+    <string name="settings_remote_directory_open_mode_wait_until_loaded">Load before opening</string>
+    <string name="settings_remote_directory_open_mode_wait_until_loaded_desc">Stay on the current screen until loaded; keep current folder on error</string>
+    <string name="settings_remote_directory_open_mode_custom">Custom wait time</string>
+    <string name="settings_remote_directory_open_mode_custom_desc">Set the maximum preload wait duration manually</string>
+    <string name="settings_remote_directory_open_mode_custom_summary_format">Custom (%1$d ms)</string>
+    <string name="settings_remote_directory_preload_custom_label">Wait time</string>
+    <string name="settings_remote_directory_preload_custom_hint_format">Range %1$d–%2$d ms</string>
+    <string name="settings_remote_directory_preload_custom_seconds_hint_format">= %1$s s (range %2$d–%3$d ms)</string>
+    <string name="settings_remote_directory_preload_custom_error_format">Enter a number between %1$d and %2$d ms</string>
+
+    <string name="file_list_tabs_title">Tabs</string>
+    <string name="file_list_tabs_count_format">%1$d open</string>
+    <string name="file_list_tabs_new">New tab</string>
+    <string name="file_list_tabs_open_in_new_tab">Open in new tab</string>
+    <string name="file_list_tabs_close_others">Close others</string>
+    <string name="file_list_tabs_current_badge">Current</string>
+    <string name="file_list_tabs_quick_open_title">Quick open in new tab</string>
+    <string name="file_list_tabs_duplicate_current">Duplicate current</string>
+    <string name="file_list_tabs_opened_toast_format">Opened %1$s in new tab</string>
+    <string name="file_list_tabs_switched_existing_toast_format">Switched to existing %1$s tab</string>
+    <string name="navigation_category_recent_short">Recent</string>
+    <string name="navigation_category_documents_short">Docs</string>
+    <string name="navigation_category_apks_short">APKs</string>
+    <string name="navigation_category_archives_short">Archives</string>
+
+    <string name="pdf_viewer_night_mode">Night mode</string>
+    <string name="pdf_viewer_night_mode_off">Off (Original)</string>
+    <string name="pdf_viewer_night_mode_smart">Eye-care invert (keep colors)</string>
+    <string name="pdf_viewer_night_mode_pure">Pure invert</string>
+
+    <string name="file_list_action_remove_bookmark">Remove bookmark</string>
+    <string name="file_item_action_remove_bookmark">Remove bookmark</string>
+    <string name="file_remove_bookmark_success">Removed from bookmarks</string>
+
+    <string name="settings_viewer_cache_manage_files">View cached files</string>
+    <string name="settings_viewer_cache_files_title">Cached files</string>
+    <string name="settings_viewer_cache_files_empty">No cached files</string>
+    <string name="settings_viewer_cache_files_summary_format">%1$d files · %2$s total</string>
+    <string name="settings_viewer_cache_source_open_cache">External open cache</string>
+    <string name="settings_viewer_cache_source_viewer_cache">Viewer cache</string>
+    <string name="settings_viewer_cache_dedup_count_format">Reused by %1$d sources</string>
+    <string name="settings_viewer_cache_delete_file_success">Deleted cached file</string>
+
+    <string name="settings_remote_storage_quota_title">Remote storage capacity</string>
+    <string name="settings_remote_storage_quota_summary_disabled">Disabled</string>
+    <string name="settings_remote_storage_quota_summary_enabled_format">Enabled (%1$d/%2$d remote storages)</string>
+    <string name="settings_remote_storage_quota_summary_none">No remote storages added</string>
+    <string name="settings_remote_storage_quota_master_title">Show remote storage capacity in sidebar</string>
+    <string name="settings_remote_storage_quota_master_summary">Query free and total capacity asynchronously for supported remote storages</string>
+    <string name="settings_remote_storage_quota_individual_title">Per-storage display</string>
+    <string name="settings_remote_storage_quota_unsupported">Not supported by this protocol</string>
+    <string name="settings_remote_storage_quota_smb_no_share">Specify a share folder to query capacity</string>
+    <string name="settings_remote_storage_quota_refresh">Refresh now</string>
+    <string name="settings_remote_storage_quota_empty">Add a cloud drive or remote server first</string>
+    <string name="settings_remote_storage_quota_path_dialog_title">Capacity query paths</string>
+    <string name="settings_remote_storage_quota_path_dialog_summary">Select one or more mount points or folders (e.g. system disk and data disk) to query capacity without changing where the sidebar opens. Leave empty for default.</string>
+    <string name="settings_remote_storage_quota_path_label">Query path</string>
+    <string name="settings_remote_storage_quota_path_add">Add</string>
+    <string name="settings_remote_storage_quota_selected_paths_label">Selected paths</string>
+    <string name="settings_remote_storage_quota_paths_count_format">%1$d paths</string>
+    <string name="settings_remote_storage_quota_appearance_title">Display &amp; style</string>
+    <string name="settings_remote_storage_quota_display_mode_title">Multi-disk layout</string>
+    <string name="settings_remote_storage_quota_display_mode_separate">Separate lines</string>
+    <string name="settings_remote_storage_quota_display_mode_merged">Merged total</string>
+    <string name="settings_remote_storage_quota_indicator_enabled_title">Show capacity indicator</string>
+    <string name="settings_remote_storage_quota_indicator_enabled_summary">Display a progress bar, ring, or gauge alongside remote capacity</string>
+    <string name="settings_remote_storage_quota_indicator_style_title">Indicator style</string>
+    <string name="settings_remote_storage_quota_style_linear">Progress bar</string>
+    <string name="settings_remote_storage_quota_style_ring">Ring</string>
+    <string name="settings_remote_storage_quota_style_blocks">Pixel blocks</string>
+    <string name="settings_remote_storage_quota_style_capsule">Capsule bar</string>
+    <string name="settings_remote_storage_quota_style_speedometer">Gauge</string>
+    <string name="settings_remote_storage_quota_path_placeholder_sftp">e.g. /mnt/data</string>
+    <string name="settings_remote_storage_quota_path_placeholder_smb">e.g. share or share/data</string>
+    <string name="settings_remote_storage_quota_path_placeholder_webdav">e.g. dav/data</string>
+    <string name="settings_remote_storage_quota_scan_sftp">Scan disks</string>
+    <string name="settings_remote_storage_quota_scan_smb">Scan shares</string>
+    <string name="settings_remote_storage_quota_scanning">Scanning…</string>
+    <string name="settings_remote_storage_quota_scan_empty">No mount points found. You can enter a path manually.</string>
+    <string name="settings_remote_storage_quota_scan_failed">Scan failed. Check connection or enter a path manually.</string>
+    <string name="settings_remote_storage_quota_reset">Use default</string>
+    <string name="settings_remote_storage_quota_path_tag_format">Path: %1$s</string>
+    <string name="settings_remote_storage_quota_smb_tap_to_pick">Tap to choose a share or folder to query capacity</string>
+    <string name="navigation_storage_used_only_format">%1$s used</string>
+    <string name="file_list_grid_columns_auto">Auto</string>
+    <string name="file_list_grid_columns_count_format">%1$d col</string>
+    <string name="video_player_scale_fit">Fit</string>
+    <string name="video_player_scale_crop">Crop</string>
+    <string name="video_player_scale_fill">Fill</string>
+    <string name="video_player_speed_2x_hint">2.0x speed</string>
+    <string name="video_player_brightness">Brightness</string>
+    <string name="video_player_volume">Volume</string>
+    <string name="settings_video_auto_play_title">Auto-play videos</string>
+    <string name="settings_video_auto_play_summary">Start playback automatically when opening a video</string>
+    <string name="settings_category_appearance_title">Appearance</string>
+    <string name="settings_category_appearance_summary">Language, theme color, icon, night mode, animations</string>
+    <string name="settings_category_browsing_title">Browsing &amp; navigation</string>
+    <string name="settings_category_browsing_summary">Default directory, sidebar, bookmarks, file names</string>
+    <string name="settings_category_viewers_title">Viewers &amp; media</string>
+    <string name="settings_category_viewers_summary">Default apps, APK action, video auto-play, viewer cache</string>
+    <string name="settings_category_remote_title">Remote storage</string>
+    <string name="settings_category_remote_summary">Quota display, directory cache, open mode, remote thumbnails</string>
+    <string name="settings_category_advanced_title">Advanced &amp; system</string>
+    <string name="settings_category_advanced_summary">Root strategy, system file picker, archive encoding</string>
+    <string name="settings_category_backup_summary">Export or import your app settings</string>
 </resources>

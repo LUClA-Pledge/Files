@@ -30,9 +30,11 @@ import kotlinx.parcelize.Parcelize
 import me.zhanghai.android.files.BuildConfig
 import me.zhanghai.android.files.R
 import me.zhanghai.android.files.app.Destination
+import androidx.compose.material3.HorizontalDivider
 import me.zhanghai.android.files.ui.AppScaffold
 import me.zhanghai.android.files.ui.Preference
 import me.zhanghai.android.files.ui.SingleChoiceDialog
+import me.zhanghai.android.files.ui.SwitchPreference
 
 @Parcelize
 data object DefaultAppsDestination : Destination {
@@ -58,6 +60,7 @@ private fun DefaultAppsScreen() {
                 ?: context.getNoChoiceLabel(category)
         }
     }
+    val preferBuiltIn by Settings.PREFER_BUILT_IN_VIEWERS.flow.collectAsState()
     var pickingCategory by rememberSaveable { mutableStateOf<FileOpenAppCategory?>(null) }
     AppScaffold(title = stringResource(R.string.settings_default_apps_title)) { contentPadding ->
         Column(
@@ -65,6 +68,13 @@ private fun DefaultAppsScreen() {
                 .verticalScroll(rememberScrollState())
                 .padding(contentPadding)
         ) {
+            SwitchPreference(
+                title = stringResource(R.string.settings_prefer_built_in_viewers_title),
+                checked = preferBuiltIn,
+                onCheckedChange = { Settings.PREFER_BUILT_IN_VIEWERS.putValue(it) },
+                summary = stringResource(R.string.settings_prefer_built_in_viewers_summary)
+            )
+            HorizontalDivider()
             for (category in FileOpenAppCategory.entries) {
                 Preference(
                     title = stringResource(category.titleRes),

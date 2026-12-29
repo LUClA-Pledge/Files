@@ -22,7 +22,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SmallFloatingActionButton
@@ -117,8 +119,10 @@ fun SpeedDial(
         FloatingActionButton(
             onClick = { onExpandedChange(!isExpanded) },
             modifier = buttonModifier,
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary
+            shape = RoundedCornerShape(16.dp),
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
         ) {
             Icon(
                 painter = painterResource(iconRes),
@@ -144,7 +148,8 @@ private fun SpeedDialActionItem(action: SpeedDialAction, onClick: () -> Unit) {
                 .focusProperties { canFocus = false }
                 .clickable(onClick = onClick),
             shape = MaterialTheme.shapes.small,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shadowElevation = 2.dp
         ) {
             Text(
                 text = action.label,
@@ -152,12 +157,13 @@ private fun SpeedDialActionItem(action: SpeedDialAction, onClick: () -> Unit) {
                 style = MaterialTheme.typography.labelLarge
             )
         }
-        // In the accent colors, which stand out more than the secondary ones.
-        val appColors = LocalAppColors.current
+        // Soft M3 rounded-square mini FABs matching the primaryContainer FAB style.
         SmallFloatingActionButton(
             onClick = onClick,
-            containerColor = appColors.accent,
-            contentColor = appColors.onAccent
+            shape = RoundedCornerShape(12.dp),
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 3.dp)
         ) {
             Icon(painter = painterResource(action.iconRes), contentDescription = null)
         }

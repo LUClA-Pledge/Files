@@ -12,6 +12,7 @@ import com.hierynomus.msfscc.fileinformation.FileBasicInformation
 import com.hierynomus.msfscc.fileinformation.FileIdFullDirectoryInformation
 import com.hierynomus.msfscc.fileinformation.FileSettableInformation
 import com.hierynomus.msfscc.fileinformation.FileStandardInformation
+import com.hierynomus.msfscc.fileinformation.ShareInfo
 import com.hierynomus.mssmb2.SMB2CompletionFilter
 import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2CreateOptions
@@ -31,6 +32,7 @@ import com.hierynomus.smbj.share.DiskShare
 import com.hierynomus.smbj.share.PipeShare
 import com.hierynomus.smbj.share.PrinterShare
 import com.hierynomus.smbj.share.Share
+import com.hierynomus.smbj.share.ShareAccessor
 import com.rapid7.client.dcerpc.mssrvs.ServerService
 import com.rapid7.client.dcerpc.transport.SMBTransportFactories
 import java8.nio.channels.SeekableByteChannel
@@ -59,9 +61,12 @@ object Client {
 
     private val encryptingClient = SMBClient(createConfigBuilder().withEncryptData(true).build())
 
-    // Requests other than reading and writing are short, so a server that went away shows soon.
+    // Keep timeouts tolerant enough for large-file transfers and NAS disk spin-up.
     private fun createConfigBuilder(): SmbConfig.Builder =
-        SmbConfig.builder().withTransactTimeout(TRANSACT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        SmbConfig.builder()
+            .withTimeout(TRANSACT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .withTransactTimeout(TRANSACT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .withSoTimeout(SO_TIMEOUT_SECONDS, TimeUnit.SECONDS)
 
     private fun clientForAuthority(authority: Authority): SMBClient =
         if (authority.encrypt) encryptingClient else client
@@ -83,13 +88,16 @@ object Client {
     ): SeekableByteChannel {
         val sharePath = path.sharePath ?: throw ClientException("$path does not have a share path")
         val session = getSession(path.authority)
-        val share = getDiskShare(session, sharePath.name)
+        val share = getDiskShare(path.authority, session, sharePath.name)
         val file = try {
             share.openFile(
                 sharePath.path, desiredAccess, fileAttributes, shareAccess, createDisposition,
                 createOptions
             )
         } catch (e: SMBRuntimeException) {
+            if (e !is SMBApiException) {
+                invalidateSession(path.authority)
+            }
             throw ClientException(e)
         }
         return FileByteChannel(file, isAppend)
@@ -652,6 +660,26 @@ object Client {
         return address.hostAddress!!
     }
 
+    private fun invalidateSession(authority: Authority) {
+        synchronized(sessions) {
+            sessions.remove(authority)?.let { session ->
+                session.closeSafe()
+                session.connection.closeSafe()
+            }
+        }
+    }
+
+    @Throws(ClientException::class)
+    private fun getDiskShare(authority: Authority, session: Session, shareName: String): DiskShare =
+        try {
+            getDiskShare(session, shareName)
+        } catch (e: ClientException) {
+            if (e.cause !is SMBApiException) {
+                invalidateSession(authority)
+            }
+            throw e
+        }
+
     @Throws(ClientException::class)
     private fun getShare(session: Session, shareName: String): Share {
         return try {
@@ -666,7 +694,74 @@ object Client {
         getShare(session, shareName) as? DiskShare
             ?: throw ClientException("$shareName is not a DiskShare")
 
-    private const val TRANSACT_TIMEOUT_SECONDS = 15L
+    @Throws(ClientException::class)
+    fun getShareSpace(path: Path): Pair<Long, Long>? {
+        val sharePath = path.sharePath ?: return null
+        val session = getSession(path.authority)
+        val share = getDiskShare(session, sharePath.name)
+        val info = try {
+            if (sharePath.path.isNotEmpty()) {
+                ShareAccessor.getShareInformation(share, sharePath.path)
+            } else {
+                share.shareInformation
+            }
+        } catch (e: SMBRuntimeException) {
+            throw ClientException(e)
+        }
+        return info.toTotalAndFree()
+    }
+
+    @Throws(ClientException::class)
+    fun listShareSpaces(authority: Authority): List<Triple<String, Long, Long>> {
+        val session = getSession(authority)
+        val transport = try {
+            SMBTransportFactories.SRVSVC.getTransport(session)
+        } catch (e: IOException) {
+            throw ClientException(e)
+        } catch (e: SMBRuntimeException) {
+            throw ClientException(e)
+        }
+        val netShareInfos = try {
+            ServerService(transport).shares1
+        } catch (e: IOException) {
+            throw ClientException(e)
+        } catch (e: SMBRuntimeException) {
+            throw ClientException(e)
+        }
+        val results = mutableListOf<Triple<String, Long, Long>>()
+        for (shareInfo in netShareInfos) {
+            if (shareInfo.type.hasBits(ShareTypes.STYPE_PRINTQ.value)
+                || shareInfo.type.hasBits(ShareTypes.STYPE_DEVICE.value)
+                || shareInfo.type.hasBits(ShareTypes.STYPE_IPC.value)) {
+                continue
+            }
+            val netName = shareInfo.netName?.takeIf { it.isNotBlank() } ?: continue
+            val space = try {
+                val diskShare = getDiskShare(session, netName)
+                diskShare.shareInformation.toTotalAndFree()
+            } catch (_: ClientException) {
+                null
+            } catch (_: SMBRuntimeException) {
+                null
+            } ?: continue
+            results += Triple(netName, space.first, space.second)
+        }
+        return results.sortedByDescending { it.second }
+    }
+
+    private fun ShareInfo.toTotalAndFree(): Pair<Long, Long>? {
+        val total = totalSpace
+        if (total <= 0L) return null
+        val free = if (callerFreeSpace > 0L || freeSpace <= 0L) {
+            callerFreeSpace
+        } else {
+            freeSpace
+        }.coerceAtLeast(0L)
+        return total to free
+    }
+
+    private const val TRANSACT_TIMEOUT_SECONDS = 60L
+    private const val SO_TIMEOUT_SECONDS = 90L
 
     interface Path {
         val authority: Authority
