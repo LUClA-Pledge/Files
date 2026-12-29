@@ -19,6 +19,46 @@ import java.nio.charset.StandardCharsets
 import java.time.Instant
 
 internal object QuarkUcCookieUtil {
+    fun normalizeCookie(raw: String): String {
+        var cleaned = raw.trim()
+        if (cleaned.startsWith("Cookie:", ignoreCase = true)) {
+            cleaned = cleaned.substring(7).trim()
+        }
+        if (cleaned.length >= 2 &&
+            ((cleaned.startsWith("\"") && cleaned.endsWith("\"")) ||
+                (cleaned.startsWith("'") && cleaned.endsWith("'")))
+        ) {
+            cleaned = cleaned.substring(1, cleaned.length - 1).trim()
+        }
+        return cleaned
+            .replace("\r\n", "; ")
+            .replace("\n", "; ")
+            .replace("\r", "; ")
+            .split(';')
+            .map { it.trim() }
+            .filter { it.contains('=') }
+            .joinToString("; ")
+    }
+
+    fun mergeCookieStrings(vararg cookies: String): String {
+        val map = LinkedHashMap<String, String>()
+        for (raw in cookies) {
+            val normalized = normalizeCookie(raw)
+            if (normalized.isEmpty()) continue
+            for (part in normalized.split(';')) {
+                val eq = part.indexOf('=')
+                if (eq > 0) {
+                    val name = part.substring(0, eq).trim()
+                    val value = part.substring(eq + 1).trim()
+                    if (name.isNotEmpty() && value.isNotEmpty()) {
+                        map[name] = value
+                    }
+                }
+            }
+        }
+        return map.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
     fun isValidCookie(cookie: String?): Boolean =
         !cookie.isNullOrBlank() && cookie.contains("__pus=")
 
@@ -68,6 +108,7 @@ internal class QuarkUcBackend(
         val origin: String,
         val referer: String,
         val accountInfoUrl: String,
+        val webUa: String,
         val apiUa: String,
         val downloadUrl: String,
         val label: String
@@ -80,6 +121,8 @@ internal class QuarkUcBackend(
             origin = "https://pan.quark.cn",
             referer = "https://pan.quark.cn/",
             accountInfoUrl = "https://pan.quark.cn/account/info",
+            webUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+                "Chrome/130.0.0.0 Safari/537.36 QuarkPC/6.0.8.649",
             apiUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
                 "quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.12-a038f7b798 " +
                 "Safari/537.36 Channel/pckk_other_ch",
@@ -92,6 +135,8 @@ internal class QuarkUcBackend(
             origin = "https://drive.uc.cn",
             referer = "https://drive.uc.cn/",
             accountInfoUrl = "https://drive.uc.cn/account/info",
+            webUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+                "Chrome/120.0.0.0 Safari/537.36",
             apiUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
                 "uc-cloud-drive/1.6.1 Chrome/100.0.4896.160 Electron/18.3.5.16-b62cf9c50d " +
                 "Safari/537.36 Channel/ucpan_other_ch",
@@ -105,7 +150,7 @@ internal class QuarkUcBackend(
         "${config.apiBase}/1/clouddrive/$path?pr=${config.product}&fr=pc"
 
     override fun verifyAccount(credentials: CloudCredentials): Pair<CloudAccountInfo, CloudCredentials> {
-        var cookie = credentials.token.trim()
+        var cookie = QuarkUcCookieUtil.normalizeCookie(credentials.token)
         if (cookie.isBlank()) {
             throw IOException("${config.label} cookie is empty")
         }
@@ -115,7 +160,7 @@ internal class QuarkUcBackend(
         val req = Request.Builder()
             .url(config.accountInfoUrl)
             .header("Cookie", cookie)
-            .header("User-Agent", config.apiUa)
+            .header("User-Agent", config.webUa)
             .header("Referer", config.referer)
             .get()
             .build()
@@ -134,16 +179,21 @@ internal class QuarkUcBackend(
         val uid = data?.optString("uid").orEmpty().ifBlank {
             data?.optString("open_id").orEmpty()
         }
+        val finalCookie = if (!QuarkUcCookieUtil.hasFullSession(mergedCookie)) {
+            refreshSession(mergedCookie) ?: mergedCookie
+        } else {
+            mergedCookie
+        }
         if (nickname.isBlank() && uid.isBlank()) {
             // Fallback: verify with root directory listing
-            val testCreds = credentials.copy(token = mergedCookie)
+            val testCreds = credentials.copy(token = finalCookie)
             listDirectory(CloudDriveAuthority(driveType, "verify"), testCreds, driveType.rootId)
-            val fallbackId = Integer.toHexString(mergedCookie.hashCode())
+            val fallbackId = Integer.toHexString(finalCookie.hashCode())
             return CloudAccountInfo("${config.label}-$fallbackId", fallbackId) to testCreds
         }
         val accountId = uid.ifBlank { nickname }
         val display = nickname.ifBlank { accountId }
-        return CloudAccountInfo(display, accountId) to credentials.copy(token = mergedCookie)
+        return CloudAccountInfo(display, accountId) to credentials.copy(token = finalCookie)
     }
 
     override fun fetchQuota(authority: CloudDriveAuthority, credentials: CloudCredentials): CloudQuotaInfo? {
@@ -166,15 +216,19 @@ internal class QuarkUcBackend(
         while (page <= 100) {
             val url = buildString {
                 append(apiUrl("file/sort"))
-                append("&uc_param_str=")
+                if (driveType == CloudDriveType.QUARK) {
+                    append("&uc_param_str=")
+                }
                 append("&pdir_fid=").append(URLEncoder.encode(parentId, "UTF-8"))
                 append("&_page=").append(page)
                 append("&_size=100")
                 append("&_fetch_total=1")
                 append("&_fetch_sub_dirs=0")
-                append("&_sort=file_type:asc,updated_at:desc")
-                append("&fetch_all_file=1")
-                append("&fetch_risk_file_name=1")
+                append("&_sort=file_type%3Aasc%2Cupdated_at%3Adesc")
+                if (driveType == CloudDriveType.QUARK) {
+                    append("&fetch_all_file=1")
+                    append("&fetch_risk_file_name=1")
+                }
             }
             val json = executeJson(authority, credentials, "GET", url)
             val list = json.optJSONObject("data")?.optJSONArray("list") ?: break
@@ -455,7 +509,7 @@ internal class QuarkUcBackend(
         val req = Request.Builder()
             .url(apiUrl("config"))
             .header("Cookie", QuarkUcCookieUtil.withoutPuus(cookie))
-            .header("User-Agent", config.apiUa)
+            .header("User-Agent", config.webUa)
             .header("Referer", config.referer)
             .get()
             .build()
@@ -482,7 +536,7 @@ internal class QuarkUcBackend(
         url: String,
         jsonBody: String? = null
     ): Pair<JSONObject, String> {
-        var currentCookie = credentials.token
+        var currentCookie = QuarkUcCookieUtil.normalizeCookie(credentials.token)
         for (attempt in 0..1) {
             val req = Request.Builder()
                 .url(url)

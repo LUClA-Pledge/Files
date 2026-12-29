@@ -119,17 +119,29 @@ internal class GuangYaBackend(
     override fun fetchQuota(authority: CloudDriveAuthority, credentials: CloudCredentials): CloudQuotaInfo? {
         val json = executeBusiness(authority, credentials, GET_ASSETS_URL, "{}")
         val data = dataOf(json) ?: return null
-        val space = data.optJSONObject("space") ?: data
-        val total = firstNonBlank(
-            space.optString("total"),
-            space.optString("totalSpace"),
-            space.optString("total_size")
-        ).toLongOrNull()?.takeIf { it > 0L }
-        val used = firstNonBlank(
-            space.optString("used"),
-            space.optString("usedSpace"),
-            space.optString("used_size")
-        ).toLongOrNull()?.takeIf { it >= 0L }
+        val candidates = listOfNotNull(
+            data,
+            data.optJSONObject("space"),
+            data.optJSONObject("asset"),
+            data.optJSONObject("assets"),
+            data.optJSONObject("capacity")
+        )
+        fun extractLong(keys: List<String>, minValue: Long): Long? {
+            for (obj in candidates) {
+                for (key in keys) {
+                    val strVal = obj.optString(key).toLongOrNull()
+                    if (strVal != null && strVal >= minValue) return strVal
+                    if (obj.has(key)) {
+                        val numVal = obj.optLong(key, -1L)
+                        if (numVal >= minValue) return numVal
+                    }
+                }
+            }
+            return null
+        }
+        val total = extractLong(listOf("totalSpaceSize", "total", "totalSpace", "total_size"), 1L)
+        val used = extractLong(listOf("usedSpaceSize", "used", "usedSpace", "used_size"), 0L)
+            ?: if (total != null) 0L else null
         if (total == null && used == null) return null
         return CloudQuotaInfo(totalBytes = total, usedBytes = used)
     }

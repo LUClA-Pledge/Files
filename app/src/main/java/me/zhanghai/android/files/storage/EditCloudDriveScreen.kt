@@ -480,13 +480,17 @@ private fun CloudDriveWebLoginDialog(
         CloudDriveType.PAN123 -> "https://yun.123pan.cn/"
         CloudDriveType.GUANGYA -> "https://www.guangyapan.com/"
     }
-    val cookieDomain = when (driveType) {
-        CloudDriveType.QUARK -> "https://pan.quark.cn"
-        CloudDriveType.UC -> "https://drive.uc.cn"
-        else -> loginUrl
+    val cookieDomains = when (driveType) {
+        CloudDriveType.QUARK -> listOf("https://pan.quark.cn", "https://drive-pc.quark.cn")
+        CloudDriveType.UC -> listOf("https://drive.uc.cn", "https://pc-api.uc.cn")
+        else -> listOf(loginUrl)
     }
-    val desktopUa =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+    val desktopUa = when (driveType) {
+        CloudDriveType.UC ->
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        else ->
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+    }
 
     fun tryExtract(manual: Boolean) {
         if (delivered) return
@@ -504,15 +508,17 @@ private fun CloudDriveWebLoginDialog(
         } else {
             val cm = CookieManager.getInstance()
             cm.flush()
-            val cookie = cm.getCookie(cookieDomain).orEmpty()
+            val mergedCookie = QuarkUcCookieUtil.mergeCookieStrings(
+                *cookieDomains.map { cm.getCookie(it).orEmpty() }.toTypedArray()
+            )
             val ready = if (manual) {
-                QuarkUcCookieUtil.isValidCookie(cookie)
+                QuarkUcCookieUtil.isValidCookie(mergedCookie)
             } else {
-                QuarkUcCookieUtil.hasFullSession(cookie)
+                QuarkUcCookieUtil.hasFullSession(mergedCookie)
             }
             if (ready && !delivered) {
                 delivered = true
-                onTokenCaptured(cookie)
+                onTokenCaptured(mergedCookie)
             }
         }
     }
