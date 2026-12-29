@@ -13,20 +13,36 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 
 class CloudDriveProtocolTest {
     @Test
     fun authorityRoundTrip() {
+        val keys = listOf(
+            "user123",
+            "中文用户_123",
+            "138****1234",
+            "+8613800138000",
+            "user.name@example.com",
+            "a b%20c",
+            "default",
+            ""
+        )
         for (type in CloudDriveType.entries) {
-            val keys = listOf("user123", "user.name@example.com", "default")
             for (key in keys) {
                 val authority = CloudDriveAuthority(type, key)
-                val uriHost = authority.toUriAuthority().host
-                val parsed = CloudDriveAuthority.fromUriHost(uriHost)
+                val encodedAuthority = authority.toUriAuthority().encode()
+                val uri = URI.create("clouddrive://$encodedAuthority/test.txt")
+                val parsed = CloudDriveAuthority.fromUri(uri)
                 assertEquals(authority, parsed)
             }
+            // Legacy host format compatibility (clouddrive://<schemeTag>.<accountKey>/...)
+            val legacyParsed = CloudDriveAuthority.fromUri(
+                URI.create("clouddrive://${type.schemeTag}.user123/test.txt")
+            )
+            assertEquals(CloudDriveAuthority(type, "user123"), legacyParsed)
         }
     }
 

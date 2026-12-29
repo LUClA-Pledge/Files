@@ -53,7 +53,7 @@ object CloudDriveFileSystemProvider : FileSystemProvider(), PathObservableProvid
 
     override fun newFileSystem(uri: URI, env: Map<String, *>): FileSystem {
         require(uri.scheme.equals(SCHEME, ignoreCase = true)) { "Invalid scheme: ${uri.scheme}" }
-        val authority = CloudDriveAuthority.fromUriHost(uri.host.orEmpty())
+        val authority = CloudDriveAuthority.fromUri(uri)
         synchronized(lock) {
             if (fileSystems[authority] != null) {
                 throw FileSystemAlreadyExistsException(authority.toString())
@@ -73,7 +73,7 @@ object CloudDriveFileSystemProvider : FileSystemProvider(), PathObservableProvid
 
     override fun getFileSystem(uri: URI): FileSystem {
         require(uri.scheme.equals(SCHEME, ignoreCase = true)) { "Invalid scheme: ${uri.scheme}" }
-        val authority = CloudDriveAuthority.fromUriHost(uri.host.orEmpty())
+        val authority = CloudDriveAuthority.fromUri(uri)
         return synchronized(lock) { fileSystems[authority] }
             ?: throw FileSystemNotFoundException(authority.toString())
     }
@@ -84,7 +84,7 @@ object CloudDriveFileSystemProvider : FileSystemProvider(), PathObservableProvid
 
     override fun getPath(uri: URI): Path {
         require(uri.scheme.equals(SCHEME, ignoreCase = true)) { "Invalid scheme: ${uri.scheme}" }
-        val authority = CloudDriveAuthority.fromUriHost(uri.host.orEmpty())
+        val authority = CloudDriveAuthority.fromUri(uri)
         val path = uri.decodedPathByteString ?: ByteString.fromString("/")
         return getOrNewFileSystem(authority).getPath(path)
     }
@@ -230,7 +230,7 @@ object CloudDriveFileSystemProvider : FileSystemProvider(), PathObservableProvid
         type: Class<A>,
         vararg options: LinkOption
     ): A {
-        if (!type.isAssignableFrom(BasicFileAttributes::class.java)) {
+        if (!type.isAssignableFrom(CloudDriveFileAttributes::class.java)) {
             throw UnsupportedOperationException(type.toString())
         }
         path as? CloudDrivePath ?: throw ProviderMismatchException(path.toString())

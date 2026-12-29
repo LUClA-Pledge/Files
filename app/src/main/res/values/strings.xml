@@ -999,6 +999,7 @@
     <string name="docx_viewer_title">Document Viewer</string>
     <string name="epub_viewer_title">EPUB Reader</string>
     <string name="epub_viewer_chapters">Chapters</string>
+    <string name="epub_viewer_drm_encrypted">This EPUB is DRM-encrypted and cannot be opened. Please use a DRM-free copy.</string>
     <string name="comic_viewer_title">Comic Reader</string>
     <string name="comic_viewer_no_images">No images found in this comic archive</string>
     <string name="comic_viewer_mode_paged">Paged mode</string>

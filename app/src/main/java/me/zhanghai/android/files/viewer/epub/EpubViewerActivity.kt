@@ -79,8 +79,14 @@ import me.zhanghai.android.files.viewer.common.ViewerInput
 import me.zhanghai.android.files.viewer.common.attachReadingWebViewInteraction
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayInputStream
+import java.io.StringReader
 import java.net.URI
+import java.net.URLDecoder
+import java.nio.ByteBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 /**
@@ -112,6 +118,8 @@ private interface OpenedBook : AutoCloseable {
     fun interceptResource(reqUrl: Uri): WebResourceResponse?
 }
 
+private class EpubDrmProtectedException : Exception()
+
 private class OpenedEpub(
     override val bookTitle: String,
     override val chapters: List<EpubChapter>,
@@ -121,7 +129,7 @@ private class OpenedEpub(
     override fun readChapterHtml(index: Int): String {
         val entryPath = chapters[index].entryPath
         return zip.getEntry(entryPath)?.let { entry ->
-            zip.getInputStream(entry).use { String(it.readBytes(), StandardCharsets.UTF_8) }
+            zip.getInputStream(entry).use { EpubParser.decodeHtmlBytes(it.readBytes()) }
         }.orEmpty()
     }
 
@@ -261,7 +269,12 @@ private fun EpubViewerScreen(path: Path?, uri: Uri?) {
             EpubLoadState.Ready(opened)
         } catch (t: Throwable) {
             t.printStackTrace()
-            EpubLoadState.Error(t.message ?: t.toString())
+            val message = if (t is EpubDrmProtectedException) {
+                context.getString(R.string.epub_viewer_drm_encrypted)
+            } else {
+                t.message ?: t.toString()
+            }
+            EpubLoadState.Error(message)
         }
     }
 
@@ -612,54 +625,99 @@ private fun injectThemeStyle(rawHtml: String, bgHex: String, fgHex: String, acce
 }
 
 private object EpubParser {
+    private val XML_ENCODING_REGEX =
+        Regex("""<\?xml[^>]*encoding\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val HTML_META_CHARSET_REGEX =
+        Regex("""<meta\b[^>]*charset\s*=\s*["']?\s*([A-Za-z0-9._-]+)""", RegexOption.IGNORE_CASE)
+    private val BARE_AMP_REGEX =
+        Regex("""&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)""")
+    private val ATTR_REGEX =
+        Regex("""([A-Za-z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+    private val ROOTFILE_TAG_REGEX =
+        Regex("""<(?:\w+:)?rootfile\b([^>]*)/?>""", RegexOption.IGNORE_CASE)
+    private val TITLE_TAG_REGEX =
+        Regex("""<(?:\w+:)?title\b[^>]*>(.*?)</(?:\w+:)?title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val ITEM_TAG_REGEX =
+        Regex("""<(?:\w+:)?item\b([^>]*)/?>""", RegexOption.IGNORE_CASE)
+    private val ITEMREF_TAG_REGEX =
+        Regex("""<(?:\w+:)?itemref\b([^>]*)/?>""", RegexOption.IGNORE_CASE)
+    private val ENCRYPTED_DATA_REGEX =
+        Regex("""<(?:\w+:)?EncryptedData\b[^>]*>(.*?)</(?:\w+:)?EncryptedData>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val ENC_METHOD_ALGO_REGEX =
+        Regex("""<(?:\w+:)?EncryptionMethod\b[^>]*\bAlgorithm\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val CIPHER_REF_URI_REGEX =
+        Regex("""<(?:\w+:)?CipherReference\b[^>]*\bURI\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val MARKUP_HINT_REGEX =
+        Regex("""<(?:html|head|body|\?xml|!doctype|p|div|h1|h2|title|section|article|package)\b""", RegexOption.IGNORE_CASE)
+
     fun open(handle: ViewerInput.LocalFileHandle): OpenedEpub {
         val zip = ZipFile(handle.file)
         try {
+            if (hasContentDrm(zip)) {
+                throw EpubDrmProtectedException()
+            }
             val opfPath = findOpfPath(zip)
             val opfDir = opfPath.substringBeforeLast('/', "")
-            val manifest = LinkedHashMap<String, String>()
+            val manifestHrefs = LinkedHashMap<String, String>()
             val spineIds = ArrayList<String>()
             var bookTitle = ""
 
             zip.getEntry(opfPath)?.let { opfEntry ->
-                zip.getInputStream(opfEntry).use { stream ->
-                    val parser = Xml.newPullParser()
-                    parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-                    parser.setInput(stream, "UTF-8")
-                    var event = parser.eventType
-                    var inTitle = false
-                    while (event != XmlPullParser.END_DOCUMENT) {
-                        val name = parser.name?.substringAfter(':')
-                        when (event) {
-                            XmlPullParser.START_TAG -> when (name) {
-                                "title" -> inTitle = true
-                                "item" -> {
-                                    val id = parser.getAttributeValue(null, "id")
-                                    val href = parser.getAttributeValue(null, "href")
-                                    if (id != null && href != null) {
-                                        manifest[id] = resolveZipPath(opfDir, href)
-                                    }
-                                }
-                                "itemref" -> {
-                                    parser.getAttributeValue(null, "idref")?.let { spineIds += it }
-                                }
-                            }
-                            XmlPullParser.TEXT -> if (inTitle && bookTitle.isBlank()) {
-                                bookTitle = parser.text.trim()
-                            }
-                            XmlPullParser.END_TAG -> if (name == "title") inTitle = false
-                        }
-                        event = parser.next()
+                val opfBytes = zip.getInputStream(opfEntry).use { it.readBytes() }
+                if (looksLikeEncryptedBinary(opfBytes)) {
+                    throw EpubDrmProtectedException()
+                }
+                val opfXml = sanitizeXml(decodeXmlBytes(opfBytes))
+                val parsed = runCatching {
+                    parseOpfWithPullParser(opfXml, manifestHrefs, spineIds)
+                }
+                if (parsed.isSuccess) {
+                    bookTitle = parsed.getOrDefault("")
+                }
+                if (parsed.isFailure || manifestHrefs.isEmpty() || spineIds.isEmpty()) {
+                    val regexTitle = parseOpfWithRegex(opfXml, manifestHrefs, spineIds)
+                    if (bookTitle.isBlank()) {
+                        bookTitle = regexTitle
                     }
                 }
             }
 
-            val chapters = spineIds.mapIndexedNotNull { index, idref ->
-                val entryPath = manifest[idref] ?: return@mapIndexedNotNull null
-                if (zip.getEntry(entryPath) == null) return@mapIndexedNotNull null
+            var chapters = spineIds.mapIndexedNotNull { index, idref ->
+                val href = manifestHrefs[idref] ?: return@mapIndexedNotNull null
+                val entryPath = resolveChapterEntryPath(zip, opfDir, href)
+                    ?: return@mapIndexedNotNull null
                 val fallbackName = entryPath.substringAfterLast('/').substringBeforeLast('.')
                     .ifBlank { "Chapter ${index + 1}" }
                 EpubChapter(title = fallbackName, entryPath = entryPath)
+            }
+
+            if (chapters.isEmpty()) {
+                val fallbackEntries = ArrayList<String>()
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (!entry.isDirectory && (
+                            entry.name.endsWith(".xhtml", ignoreCase = true) ||
+                                entry.name.endsWith(".html", ignoreCase = true) ||
+                                entry.name.endsWith(".htm", ignoreCase = true)
+                            )
+                    ) {
+                        fallbackEntries += entry.name
+                    }
+                }
+                fallbackEntries.sort()
+                chapters = fallbackEntries.mapIndexed { index, entryPath ->
+                    val fallbackName = entryPath.substringAfterLast('/').substringBeforeLast('.')
+                        .ifBlank { "Chapter ${index + 1}" }
+                    EpubChapter(title = fallbackName, entryPath = entryPath)
+                }
+            }
+            val firstEntry = chapters.firstOrNull()?.entryPath?.let { zip.getEntry(it) }
+            if (firstEntry != null) {
+                val firstBytes = zip.getInputStream(firstEntry).use { it.readBytes() }
+                if (looksLikeEncryptedBinary(firstBytes)) {
+                    throw EpubDrmProtectedException()
+                }
             }
             return OpenedEpub(bookTitle = bookTitle, chapters = chapters, zip = zip, handle = handle)
         } catch (t: Throwable) {
@@ -669,17 +727,99 @@ private object EpubParser {
         }
     }
 
+    private fun parseOpfWithPullParser(
+        opfXml: String,
+        manifestHrefs: MutableMap<String, String>,
+        spineIds: MutableList<String>
+    ): String {
+        var bookTitle = ""
+        val parser = Xml.newPullParser()
+        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+        parser.setInput(StringReader(opfXml))
+        var event = parser.eventType
+        var inTitle = false
+        while (event != XmlPullParser.END_DOCUMENT) {
+            val name = parser.name?.substringAfter(':')
+            when (event) {
+                XmlPullParser.START_TAG -> when (name) {
+                    "title" -> inTitle = true
+                    "item" -> {
+                        val id = parser.getAttributeValue(null, "id")
+                        val href = parser.getAttributeValue(null, "href")
+                        if (id != null && href != null) {
+                            manifestHrefs[id] = href
+                        }
+                    }
+                    "itemref" -> {
+                        parser.getAttributeValue(null, "idref")?.let { spineIds += it }
+                    }
+                }
+                XmlPullParser.TEXT -> if (inTitle && bookTitle.isBlank()) {
+                    bookTitle = parser.text.trim()
+                }
+                XmlPullParser.END_TAG -> if (name == "title") inTitle = false
+            }
+            event = parser.next()
+        }
+        return bookTitle
+    }
+
+    private fun parseOpfWithRegex(
+        opfXml: String,
+        manifestHrefs: MutableMap<String, String>,
+        spineIds: MutableList<String>
+    ): String {
+        val title = TITLE_TAG_REGEX.find(opfXml)?.groupValues?.getOrNull(1)
+            ?.replace(Regex("<[^>]+>"), "")
+            ?.trim()
+            .orEmpty()
+        if (manifestHrefs.isEmpty()) {
+            for (match in ITEM_TAG_REGEX.findAll(opfXml)) {
+                val attrs = parseAttributes(match.groupValues[1])
+                val id = attrs["id"]
+                val href = attrs["href"]
+                if (!id.isNullOrEmpty() && !href.isNullOrEmpty()) {
+                    manifestHrefs[id] = href
+                }
+            }
+        }
+        if (spineIds.isEmpty()) {
+            for (match in ITEMREF_TAG_REGEX.findAll(opfXml)) {
+                val attrs = parseAttributes(match.groupValues[1])
+                val idref = attrs["idref"]
+                if (!idref.isNullOrEmpty()) {
+                    spineIds += idref
+                }
+            }
+        }
+        return title
+    }
+
     private fun findOpfPath(zip: ZipFile): String {
         zip.getEntry("META-INF/container.xml")?.let { containerEntry ->
-            zip.getInputStream(containerEntry).use { stream ->
+            val containerXml = sanitizeXml(readXmlText(zip, containerEntry))
+            val pullPath = runCatching {
                 val parser = Xml.newPullParser()
-                parser.setInput(stream, "UTF-8")
+                parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+                parser.setInput(StringReader(containerXml))
                 var event = parser.eventType
                 while (event != XmlPullParser.END_DOCUMENT) {
-                    if (event == XmlPullParser.START_TAG && parser.name.endsWith("rootfile")) {
-                        parser.getAttributeValue(null, "full-path")?.let { return it }
+                    if (event == XmlPullParser.START_TAG && parser.name?.endsWith("rootfile") == true) {
+                        val fullPath = parser.getAttributeValue(null, "full-path")
+                        if (!fullPath.isNullOrBlank()) return@runCatching fullPath
                     }
                     event = parser.next()
+                }
+                null
+            }.getOrNull()
+            if (!pullPath.isNullOrBlank()) {
+                return pullPath
+            }
+            for (match in ROOTFILE_TAG_REGEX.findAll(containerXml)) {
+                val attrs = parseAttributes(match.groupValues[1])
+                val fullPath = attrs["full-path"]
+                if (!fullPath.isNullOrBlank()) {
+                    return fullPath
                 }
             }
         }
@@ -691,6 +831,157 @@ private object EpubParser {
             }
         }
         error("No OPF manifest found in EPUB")
+    }
+
+    private fun hasContentDrm(zip: ZipFile): Boolean {
+        val encEntry = zip.getEntry("META-INF/encryption.xml") ?: return false
+        val xml = runCatching {
+            zip.getInputStream(encEntry).use { decodeXmlBytes(it.readBytes()) }
+        }.getOrNull() ?: return false
+        val blocks = ENCRYPTED_DATA_REGEX.findAll(xml).toList()
+        if (blocks.isEmpty()) {
+            return xml.contains("EncryptedData", ignoreCase = true)
+        }
+        for (block in blocks) {
+            val body = block.groupValues[1]
+            val algo = ENC_METHOD_ALGO_REGEX.find(body)?.groupValues?.getOrNull(1).orEmpty()
+            val uri = CIPHER_REF_URI_REGEX.find(body)?.groupValues?.getOrNull(1).orEmpty()
+            val isFontObfuscation = algo.contains("idpf.org/2008/embedding", ignoreCase = true) ||
+                algo.contains("ns.adobe.com/pdf/enc#RC", ignoreCase = true)
+            if (isFontObfuscation) continue
+            val lowerUri = uri.lowercase()
+            val isFontFile = lowerUri.endsWith(".ttf") || lowerUri.endsWith(".otf") ||
+                lowerUri.endsWith(".woff") || lowerUri.endsWith(".woff2") || lowerUri.endsWith(".eot")
+            val isCoreContent = lowerUri.endsWith(".opf") || lowerUri.endsWith(".xhtml") ||
+                lowerUri.endsWith(".html") || lowerUri.endsWith(".htm") || lowerUri.endsWith(".ncx")
+            if (isCoreContent || !isFontFile) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun looksLikeEncryptedBinary(bytes: ByteArray): Boolean {
+        if (bytes.size < 32) return false
+        val sampleLen = minOf(bytes.size, 4096)
+        val hasUtf16Bom = (bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) ||
+            (bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte())
+        val sampleText = if (hasUtf16Bom) {
+            val charset = if (bytes[0] == 0xFE.toByte()) StandardCharsets.UTF_16BE else StandardCharsets.UTF_16LE
+            String(bytes, 2, sampleLen - 2, charset)
+        } else {
+            String(bytes, 0, sampleLen, StandardCharsets.ISO_8859_1)
+        }
+        if (MARKUP_HINT_REGEX.containsMatchIn(sampleText)) {
+            return false
+        }
+        var controlCount = 0
+        for (i in 0 until sampleLen) {
+            val b = bytes[i].toInt() and 0xFF
+            val isInvalidControl = (b in 0x00..0x08) || b == 0x0B || b == 0x0C || (b in 0x0E..0x1F)
+            if (isInvalidControl) {
+                controlCount++
+            }
+        }
+        return controlCount * 20 > sampleLen // > 5% binary control bytes without markup tags
+    }
+
+    fun decodeHtmlBytes(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
+        detectBomCharset(bytes)?.let { (charset, offset) ->
+            return String(bytes, offset, bytes.size - offset, charset)
+        }
+        val head = String(bytes, 0, minOf(bytes.size, 1024), StandardCharsets.ISO_8859_1)
+        val declaredName = XML_ENCODING_REGEX.find(head)?.groupValues?.getOrNull(1)?.trim()
+            ?: HTML_META_CHARSET_REGEX.find(head)?.groupValues?.getOrNull(1)?.trim()
+        declaredName?.let { name ->
+            runCatching { Charset.forName(name) }.getOrNull()?.let { declared ->
+                return String(bytes, declared)
+            }
+        }
+        if (isValidUtf8(bytes)) {
+            return String(bytes, StandardCharsets.UTF_8)
+        }
+        val gb18030 = runCatching { Charset.forName("GB18030") }.getOrNull()
+        if (gb18030 != null) {
+            return String(bytes, gb18030)
+        }
+        return String(bytes, StandardCharsets.UTF_8)
+    }
+
+    private fun detectBomCharset(bytes: ByteArray): Pair<Charset, Int>? = when {
+        bytes.size >= 3 &&
+            bytes[0] == 0xEF.toByte() &&
+            bytes[1] == 0xBB.toByte() &&
+            bytes[2] == 0xBF.toByte() -> StandardCharsets.UTF_8 to 3
+        bytes.size >= 2 &&
+            bytes[0] == 0xFE.toByte() &&
+            bytes[1] == 0xFF.toByte() -> StandardCharsets.UTF_16BE to 2
+        bytes.size >= 2 &&
+            bytes[0] == 0xFF.toByte() &&
+            bytes[1] == 0xFE.toByte() -> StandardCharsets.UTF_16LE to 2
+        else -> null
+    }
+
+    private fun isValidUtf8(bytes: ByteArray): Boolean = try {
+        StandardCharsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(bytes))
+        true
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun readXmlText(zip: ZipFile, entry: ZipEntry): String =
+        decodeXmlBytes(zip.getInputStream(entry).use { it.readBytes() })
+
+    private fun decodeXmlBytes(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
+        val (charset, offset) = detectBomCharset(bytes) ?: run {
+            val head = String(bytes, 0, minOf(bytes.size, 256), StandardCharsets.ISO_8859_1)
+            val enc = XML_ENCODING_REGEX.find(head)?.groupValues?.getOrNull(1)?.trim()
+            val detected = enc?.let { runCatching { Charset.forName(it) }.getOrNull() }
+                ?: StandardCharsets.UTF_8
+            detected to 0
+        }
+        val decoded = String(bytes, offset, bytes.size - offset, charset)
+        val filtered = StringBuilder(decoded.length)
+        for (ch in decoded) {
+            val code = ch.code
+            val valid = code == 0x09 || code == 0x0A || code == 0x0D || code >= 0x20
+            if (valid) {
+                filtered.append(ch)
+            }
+        }
+        return filtered.toString()
+    }
+
+    private fun sanitizeXml(raw: String): String =
+        raw.replace("&nbsp;", "&#160;")
+            .replace(BARE_AMP_REGEX, "&amp;")
+
+    private fun parseAttributes(tagBody: String): Map<String, String> {
+        val result = LinkedHashMap<String, String>()
+        for (match in ATTR_REGEX.findAll(tagBody)) {
+            val key = match.groupValues[1].lowercase()
+            val value = match.groupValues[2].ifEmpty { match.groupValues[3] }
+            result[key] = value
+        }
+        return result
+    }
+
+    private fun resolveChapterEntryPath(zip: ZipFile, baseDir: String, href: String): String? {
+        val cleanHref = href.substringBefore('#')
+        val candidates = linkedSetOf<String>()
+        candidates += resolveZipPath(baseDir, cleanHref)
+        val rawJoined = if (baseDir.isEmpty()) cleanHref else "$baseDir/$cleanHref"
+        candidates += rawJoined
+        runCatching { URLDecoder.decode(rawJoined, "UTF-8") }.getOrNull()?.let { decoded ->
+            candidates += decoded
+            candidates += resolveZipPath(baseDir, URLDecoder.decode(cleanHref, "UTF-8"))
+        }
+        return candidates.firstOrNull { zip.getEntry(it) != null }
     }
 
     private fun resolveZipPath(baseDir: String, href: String): String {

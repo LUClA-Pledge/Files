@@ -10,6 +10,7 @@ import kotlinx.parcelize.Parcelize
 import me.zhanghai.android.files.provider.common.UriAuthority
 import java.io.File
 import java.io.IOException
+import java.net.URI
 import java.time.Instant
 
 enum class CloudDriveType(val schemeTag: String, val rootId: String) {
@@ -25,11 +26,22 @@ data class CloudDriveAuthority(
     val accountKey: String
 ) : Parcelable {
     fun toUriAuthority(): UriAuthority =
-        UriAuthority(null, "${driveType.schemeTag}.${accountKey.ifEmpty { "default" }}", null)
+        UriAuthority(accountKey.ifEmpty { null }, driveType.schemeTag, null)
 
     override fun toString(): String = "${driveType.schemeTag}:$accountKey"
 
     companion object {
+        fun fromUri(uri: URI): CloudDriveAuthority {
+            val host = uri.host.orEmpty()
+            val exactType = CloudDriveType.entries.firstOrNull {
+                it.schemeTag.equals(host, ignoreCase = true)
+            }
+            if (exactType != null) {
+                return CloudDriveAuthority(exactType, uri.userInfo.orEmpty())
+            }
+            return fromUriHost(host)
+        }
+
         fun fromUriHost(host: String): CloudDriveAuthority {
             val dotIndex = host.indexOf('.')
             require(dotIndex > 0) { "Invalid cloud drive authority host: $host" }

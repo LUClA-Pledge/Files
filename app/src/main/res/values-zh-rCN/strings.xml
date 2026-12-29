@@ -832,6 +832,7 @@
     <string name="docx_viewer_title">文档查看器</string>
     <string name="epub_viewer_title">EPUB 阅读器</string>
     <string name="epub_viewer_chapters">章节目录</string>
+    <string name="epub_viewer_drm_encrypted">该 EPUB 文件受 DRM 加密保护，无法直接阅读（请使用无 DRM 版本）</string>
     <string name="comic_viewer_title">漫画阅读器</string>
     <string name="comic_viewer_no_images">该漫画压缩包中没有找到图片</string>
     <string name="comic_viewer_mode_paged">翻页模式</string>
