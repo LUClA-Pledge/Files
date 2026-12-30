@@ -33,6 +33,10 @@ internal interface AbortableOutputStream {
     fun abort()
 }
 
+internal interface DeferredProgressOutputStream {
+    fun setUploadProgressListener(intervalMillis: Long, listener: ((Long) -> Unit)?)
+}
+
 internal object ForeignCopyMove {
     @Throws(IOException::class)
     fun copy(source: Path, target: Path, vararg options: CopyOption) {
@@ -322,9 +326,18 @@ internal object ForeignCopyMove {
                     )
                     var successful = false
                     try {
+                        val copyProgressListener = if (outputStream is DeferredProgressOutputStream) {
+                            outputStream.setUploadProgressListener(
+                                copyOptions.progressIntervalMillis,
+                                attemptProgressListener
+                            )
+                            null
+                        } else {
+                            attemptProgressListener
+                        }
                         inputStream.copyTo(
                             outputStream, copyOptions.progressIntervalMillis,
-                            attemptProgressListener
+                            copyProgressListener
                         )
                         successful = true
                     } finally {

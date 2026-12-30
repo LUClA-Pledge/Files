@@ -319,7 +319,8 @@ internal class LanzouBackend(
         parentId: String,
         fileName: String,
         localFile: File,
-        mimeType: String
+        mimeType: String,
+        onProgress: ((Long) -> Unit)?
     ) {
         val len = localFile.length()
         if (len > 100L * 1024L * 1024L) {
@@ -328,6 +329,7 @@ internal class LanzouBackend(
         val rawParentId = stripPrefix(parentId)
         val cookie = normalizeCookie(credentials.token)
         val mediaType = mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaTypeOrNull()
+        val attemptTracker = CloudDriveUploadHelpers.newPartProgressTracker(onProgress)
         for (attempt in 0..1) {
             val lp = fetchLoginParams(cookie, forceRefresh = attempt > 0)
             val body = MultipartBody.Builder()
@@ -339,7 +341,11 @@ internal class LanzouBackend(
                 .addFormDataPart("name", fileName)
                 .addFormDataPart("size", len.toString())
                 .addFormDataPart("folder_id_bb_n", rawParentId)
-                .addFormDataPart("upload_file", fileName, localFile.asRequestBody(mediaType))
+                .addFormDataPart(
+                    "upload_file",
+                    fileName,
+                    CloudDriveUploadHelpers.fileSliceRequestBody(localFile, 0L, len, mediaType, attemptTracker())
+                )
                 .build()
             val reqUrl = buildEndpointUrl(UPLOAD_URL, lp)
             val req = Request.Builder()

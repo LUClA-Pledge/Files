@@ -24,7 +24,6 @@ import java.io.RandomAccessFile
 import java.math.BigInteger
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
-import java.security.SecureRandom
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
@@ -279,8 +278,7 @@ internal class AliyunDriveBackend(
         return CloudDownloadSpec(
             url = url,
             headers = mapOf(
-                "Referer" to WEB_REFERER,
-                "User-Agent" to WEB_UA
+                "Referer" to WEB_REFERER
             ),
             size = size
         )
@@ -292,7 +290,8 @@ internal class AliyunDriveBackend(
         parentId: String,
         fileName: String,
         localFile: File,
-        mimeType: String
+        mimeType: String,
+        onProgress: ((Long) -> Unit)?
     ) {
         if (parentId == driveType.rootId) {
             throw IOException("Cannot upload directly to Aliyun Drive root; enter 备份盘 or 资源库 first")
@@ -399,7 +398,7 @@ internal class AliyunDriveBackend(
                 val start = (partNum - 1).toLong() * partSize
                 val len = minOf(partSize, fileSize - start)
                 if (len <= 0L) continue
-                uploadPartWithRetry(uploadUrl, partNum, localFile, start, len)
+                uploadPartWithRetry(uploadUrl, partNum, localFile, start, len, onProgress)
             }
         }
 
@@ -416,15 +415,17 @@ internal class AliyunDriveBackend(
         partNum: Int,
         localFile: File,
         start: Long,
-        len: Long
+        len: Long,
+        onProgress: ((Long) -> Unit)?
     ) {
         val backoffMs = longArrayOf(500L, 1500L)
+        val attemptTracker = CloudDriveUploadHelpers.newPartProgressTracker(onProgress)
         var lastError: IOException? = null
         for (attempt in 0..2) {
             val req = Request.Builder()
                 .url(uploadUrl)
                 .header("User-Agent", WEB_UA)
-                .put(CloudDriveUploadHelpers.fileSliceRequestBody(localFile, start, len, null))
+                .put(CloudDriveUploadHelpers.fileSliceRequestBody(localFile, start, len, null, attemptTracker()))
                 .build()
             try {
                 http1Client.newCall(req).execute().use { resp ->
@@ -563,6 +564,7 @@ internal class AliyunDriveBackend(
             .header("User-Agent", WEB_UA)
             .header("x-canary", CANARY)
             .header("x-device-id", deviceId)
+            .header("x-request-id", UUID.randomUUID().toString())
         if (session != null) {
             builder.header("x-signature", session.signatureHex)
         }
@@ -585,8 +587,9 @@ internal class AliyunDriveBackend(
         val userId = runCatching { postUserGet(credentials).optString("user_id") }.getOrDefault("")
         if (userId.isBlank()) return null
         return runCatching {
-            val privKeyBytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
-            val privKeyInt = BigInteger(1, privKeyBytes).mod(SECP256K1_N.subtract(BigInteger.ONE)).add(BigInteger.ONE)
+            val privSeed = MessageDigest.getInstance("SHA-256")
+                .digest(userId.toByteArray(StandardCharsets.UTF_8))
+            val privKeyInt = BigInteger(1, privSeed).mod(SECP256K1_N.subtract(BigInteger.ONE)).add(BigInteger.ONE)
             val pubPoint = SECP256K1_G.multiply(privKeyInt).normalize()
             val pubUncompressed = pubPoint.getEncoded(false)
             val pubHex = pubUncompressed.joinToString("") { "%02x".format(it) }
@@ -596,14 +599,22 @@ internal class AliyunDriveBackend(
             val signer = ECDSASigner(HMacDSAKCalculator(SHA256Digest()))
             signer.init(true, ECPrivateKeyParameters(privKeyInt, SECP256K1_DOMAIN))
             val sig = signer.generateSignature(hash)
+            val halfN = SECP256K1_N.shiftRight(1)
+            val normalizedS = if (sig[1] > halfN) SECP256K1_N.subtract(sig[1]) else sig[1]
             val rBytes = toFixed32(sig[0])
-            val sBytes = toFixed32(sig[1])
+            val sBytes = toFixed32(normalizedS)
             val sigHex = (rBytes + sBytes).joinToString("") { "%02x".format(it) } + "01"
 
             val body = JSONObject()
-                .put("deviceName", "Chrome")
-                .put("modelName", "Windows网页版")
+                .put("deviceName", "samsung")
+                .put("modelName", "SM-G9810")
+                .put("nonce", 0)
                 .put("pubKey", "04$pubHex".removePrefix("0404"))
+                .apply {
+                    if (credentials.refreshToken.isNotBlank()) {
+                        put("refreshToken", credentials.refreshToken)
+                    }
+                }
                 .toString()
             val req = Request.Builder()
                 .url(CREATE_SESSION_URL)

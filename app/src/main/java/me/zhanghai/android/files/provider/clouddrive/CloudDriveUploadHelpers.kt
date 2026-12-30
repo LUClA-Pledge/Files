@@ -10,6 +10,7 @@ import me.zhanghai.android.files.provider.s3.S3SigV4Signer
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -109,8 +110,11 @@ internal object CloudDriveUploadHelpers {
         file: File,
         start: Long,
         length: Long,
-        contentType: MediaType?
+        contentType: MediaType?,
+        onBytesWritten: ((Long) -> Unit)? = null
     ): RequestBody = object : RequestBody() {
+        private var maxReported = 0L
+
         override fun contentType(): MediaType? = contentType
         override fun contentLength(): Long = length
         override fun writeTo(sink: BufferedSink) {
@@ -118,12 +122,36 @@ internal object CloudDriveUploadHelpers {
                 raf.seek(start)
                 val buffer = ByteArray(64 * 1024)
                 var remaining = length
+                var writtenThisCall = 0L
                 while (remaining > 0L) {
                     val toRead = minOf(buffer.size.toLong(), remaining).toInt()
                     val read = raf.read(buffer, 0, toRead)
                     if (read <= 0) break
                     sink.write(buffer, 0, read)
                     remaining -= read
+                    writtenThisCall += read
+                    if (onBytesWritten != null && writtenThisCall > maxReported) {
+                        val delta = writtenThisCall - maxReported
+                        maxReported = writtenThisCall
+                        onBytesWritten(delta)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Creates a monotonic per-part progress wrapper that deduplicates bytes across retries. */
+    fun newPartProgressTracker(onProgress: ((Long) -> Unit)?): (() -> ((Long) -> Unit)?) {
+        if (onProgress == null) return { null }
+        var partReported = 0L
+        return {
+            var attemptWritten = 0L
+            { delta ->
+                attemptWritten += delta
+                if (attemptWritten > partReported) {
+                    val advance = attemptWritten - partReported
+                    partReported = attemptWritten
+                    onProgress(advance)
                 }
             }
         }
@@ -139,11 +167,15 @@ internal object CloudDriveUploadHelpers {
         secretKey: String,
         securityToken: String,
         localFile: File,
-        partSize: Long = 8L * 1024L * 1024L
+        partSize: Long = 8L * 1024L * 1024L,
+        onProgress: ((Long) -> Unit)? = null
     ) {
         val host = parseEndpointHost(endpoint)
         val bucketHost = if (host.startsWith("$bucket.")) host else "$bucket.$host"
         val address = "https://$bucketHost/${encodeObjectPath(objectKey)}"
+        val client = httpClient.newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .build()
 
         // Step 1: InitiateMultipartUpload
         val initDate = httpDateRfc1123()
@@ -163,8 +195,8 @@ internal object CloudDriveUploadHelpers {
             .apply { if (securityToken.isNotBlank()) header("x-oss-security-token", securityToken) }
             .post(ByteArray(0).toRequestBody(null))
             .build()
-        val uploadId = httpClient.newCall(initReq).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
+        val uploadId = client.newCall(initReq).execute().use { resp ->
+            val body = resp.body.string()
             if (!resp.isSuccessful || hasXmlError(body)) {
                 throw IOException("OSS init multipart failed (${resp.code}): ${xmlTagValue(body, "Message")}")
             }
@@ -177,36 +209,60 @@ internal object CloudDriveUploadHelpers {
         val count = maxOf(1L, (totalSize + partSize - 1L) / partSize)
         val etags = ArrayList<String>(count.toInt())
         val octetStream = "application/octet-stream".toMediaType()
+        val backoffMs = longArrayOf(500L, 1500L)
         for (index in 0 until count) {
             val partNum = index + 1
             val start = index * partSize
             val len = minOf(partSize, totalSize - start)
-            val partDate = httpDateRfc1123()
-            val partAuth = ossV1Authorization(
-                accessKey = accessKey,
-                secretKey = secretKey,
-                method = "PUT",
-                contentType = "application/octet-stream",
-                date = partDate,
-                canonicalResource = "/$bucket/$objectKey?partNumber=$partNum&uploadId=$uploadId",
-                securityToken = securityToken
-            )
-            val partReq = Request.Builder()
-                .url("$address?partNumber=$partNum&uploadId=$uploadId")
-                .header("Date", partDate)
-                .header("Authorization", partAuth)
-                .apply { if (securityToken.isNotBlank()) header("x-oss-security-token", securityToken) }
-                .put(fileSliceRequestBody(localFile, start, len, octetStream))
-                .build()
-            val etag = httpClient.newCall(partReq).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    val body = resp.body?.string().orEmpty()
-                    throw IOException("OSS upload part $partNum failed (${resp.code}): $body")
+            val attemptTracker = newPartProgressTracker(onProgress)
+            var partEtag: String? = null
+            var lastError: IOException? = null
+            for (attempt in 0..2) {
+                val partDate = httpDateRfc1123()
+                val partAuth = ossV1Authorization(
+                    accessKey = accessKey,
+                    secretKey = secretKey,
+                    method = "PUT",
+                    contentType = "application/octet-stream",
+                    date = partDate,
+                    canonicalResource = "/$bucket/$objectKey?partNumber=$partNum&uploadId=$uploadId",
+                    securityToken = securityToken
+                )
+                val partReq = Request.Builder()
+                    .url("$address?partNumber=$partNum&uploadId=$uploadId")
+                    .header("Date", partDate)
+                    .header("Authorization", partAuth)
+                    .apply { if (securityToken.isNotBlank()) header("x-oss-security-token", securityToken) }
+                    .put(fileSliceRequestBody(localFile, start, len, octetStream, attemptTracker()))
+                    .build()
+                try {
+                    client.newCall(partReq).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            partEtag = resp.header("ETag")?.takeIf { it.isNotBlank() }
+                                ?: throw IOException("OSS upload part $partNum missing ETag")
+                            return@use
+                        }
+                        val body = resp.body.string()
+                        val err = IOException("OSS upload part $partNum failed (${resp.code}): $body")
+                        if (resp.code in 400..499 && resp.code != 408 && resp.code != 429) {
+                            throw err
+                        }
+                        lastError = err
+                    }
+                } catch (e: IOException) {
+                    lastError = e
                 }
-                resp.header("ETag")?.takeIf { it.isNotBlank() }
-                    ?: throw IOException("OSS upload part $partNum missing ETag")
+                if (partEtag != null) break
+                if (attempt < backoffMs.size) {
+                    try {
+                        Thread.sleep(backoffMs[attempt])
+                    } catch (ie: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw IOException("OSS upload interrupted", ie)
+                    }
+                }
             }
-            etags.add(etag)
+            etags.add(partEtag ?: throw (lastError ?: IOException("OSS upload part $partNum failed")))
         }
 
         // Step 3: CompleteMultipartUpload
@@ -228,8 +284,8 @@ internal object CloudDriveUploadHelpers {
             .apply { if (securityToken.isNotBlank()) header("x-oss-security-token", securityToken) }
             .post(xml.toRequestBody("application/xml".toMediaType()))
             .build()
-        httpClient.newCall(completeReq).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
+        client.newCall(completeReq).execute().use { resp ->
+            val body = resp.body.string()
             if (!resp.isSuccessful || hasXmlError(body)) {
                 throw IOException("OSS complete multipart failed (${resp.code}): ${xmlTagValue(body, "Message")}")
             }
@@ -247,7 +303,8 @@ internal object CloudDriveUploadHelpers {
         securityToken: String,
         region: String,
         localFile: File,
-        partSize: Long = 16L * 1024L * 1024L
+        partSize: Long = 16L * 1024L * 1024L,
+        onProgress: ((Long) -> Unit)? = null
     ) {
         val rawEndpoint = if (endpoint.startsWith("http://") || endpoint.startsWith("https://")) {
             endpoint.trimEnd('/')
@@ -325,6 +382,7 @@ internal object CloudDriveUploadHelpers {
                     ?: throw IOException("S3 upload part $partNum missing ETag")
             }
             etags.add(etag)
+            onProgress?.invoke(len)
         }
 
         // Step 3: Complete

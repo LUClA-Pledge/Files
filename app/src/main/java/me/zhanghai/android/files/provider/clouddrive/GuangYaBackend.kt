@@ -326,7 +326,8 @@ internal class GuangYaBackend(
         parentId: String,
         fileName: String,
         localFile: File,
-        mimeType: String
+        mimeType: String,
+        onProgress: ((Long) -> Unit)?
     ) {
         val md5 = CloudDriveUploadHelpers.md5Hex(localFile)
         val body = JSONObject()
@@ -359,7 +360,8 @@ internal class GuangYaBackend(
                 accessKey = field("accessKeyID").ifBlank { field("accessKeyId") },
                 secretKey = field("secretAccessKey"),
                 securityToken = field("sessionToken"),
-                localFile = localFile
+                localFile = localFile,
+                onProgress = onProgress
             )
         }
 

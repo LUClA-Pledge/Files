@@ -79,12 +79,8 @@ internal class TianyiBackend(
     }
 
     override fun fetchQuota(authority: CloudDriveAuthority, credentials: CloudCredentials): CloudQuotaInfo? {
-        val json = getJson(USER_SIZE_INFO_URL, credentials)
-        val cloudCap = json.optJSONObject("cloudCapacityInfo") ?: return null
-        val total = cloudCap.optLong("totalSize", -1L).takeIf { it > 0L }
-        val used = cloudCap.optLong("usedSize", -1L).takeIf { it >= 0L }
-        if (total == null && used == null) return null
-        return CloudQuotaInfo(totalBytes = total, usedBytes = used)
+        val json = getJson("$USER_SIZE_INFO_URL?noCache=${System.currentTimeMillis()}", credentials)
+        return parseQuotaJson(json)
     }
 
     override fun listDirectory(
@@ -384,7 +380,8 @@ internal class TianyiBackend(
         parentId: String,
         fileName: String,
         localFile: File,
-        mimeType: String
+        mimeType: String,
+        onProgress: ((Long) -> Unit)?
     ) {
         if (parentId == driveType.rootId) {
             throw IOException("Cannot upload directly to Tianyi root; enter 个人云 or 家庭云 first")
@@ -456,7 +453,7 @@ internal class TianyiBackend(
                     ?: throw IOException("Tianyi missing upload URL for part $partNum")
                 val reqUrl = partObj.optString("requestURL")
                 val reqHeaders = percentDecode(partObj.optString("requestHeader"))
-                uploadPartWithRetry(reqUrl, reqHeaders, partNum, localFile, start, len)
+                uploadPartWithRetry(reqUrl, reqHeaders, partNum, localFile, start, len, onProgress)
             }
         }
 
@@ -481,9 +478,11 @@ internal class TianyiBackend(
         partNum: Int,
         localFile: File,
         start: Long,
-        len: Long
+        len: Long,
+        onProgress: ((Long) -> Unit)?
     ) {
         val backoffMs = longArrayOf(500L, 1500L)
+        val attemptTracker = CloudDriveUploadHelpers.newPartProgressTracker(onProgress)
         var lastError: IOException? = null
         for (attempt in 0..2) {
             val putReq = Request.Builder()
@@ -496,7 +495,7 @@ internal class TianyiBackend(
                         }
                     }
                 }
-                .put(CloudDriveUploadHelpers.fileSliceRequestBody(localFile, start, len, null))
+                .put(CloudDriveUploadHelpers.fileSliceRequestBody(localFile, start, len, null, attemptTracker()))
                 .build()
             try {
                 http1Client.newCall(putReq).execute().use { resp ->
@@ -956,6 +955,19 @@ internal class TianyiBackend(
             val digest = MessageDigest.getInstance("MD5")
                 .digest(joined.toByteArray(StandardCharsets.UTF_8))
             return digest.joinToString("") { "%02x".format(it) }
+        }
+
+        internal fun parseQuotaJson(json: JSONObject): CloudQuotaInfo? {
+            val cloudCap = json.optJSONObject("cloudCapacityInfo")
+            val familyCap = json.optJSONObject("familyCapacityInfo")
+            val cloudTotal = cloudCap?.optLong("totalSize", -1L)?.takeIf { it > 0L }
+            val familyTotal = familyCap?.optLong("totalSize", -1L)?.takeIf { it > 0L }
+            val total = listOfNotNull(cloudTotal, familyTotal).takeIf { it.isNotEmpty() }?.sum()
+            val cloudUsed = cloudCap?.optLong("usedSize", -1L)?.takeIf { it >= 0L }
+            val familyUsed = familyCap?.optLong("usedSize", -1L)?.takeIf { it >= 0L }
+            val used = listOfNotNull(cloudUsed, familyUsed).takeIf { it.isNotEmpty() }?.sum()
+            if (total == null && used == null) return null
+            return CloudQuotaInfo(totalBytes = total, usedBytes = used)
         }
 
         fun isValidCookie(cookie: String): Boolean = cookie.contains("COOKIE_LOGIN_USER=")

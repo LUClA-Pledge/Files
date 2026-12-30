@@ -10,6 +10,7 @@ import java8.nio.file.FileSystemException
 import java8.nio.file.NoSuchFileException
 import me.zhanghai.android.files.app.application
 import me.zhanghai.android.files.provider.common.AbortableOutputStream
+import me.zhanghai.android.files.provider.common.DeferredProgressOutputStream
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -255,44 +256,74 @@ internal object CloudDriveClient {
         val specKey = cacheKey(authority, norm)
         for (attempt in 0..1) {
             val spec = getOrFetchDownloadSpec(authority, specKey, node, forceRefresh = attempt > 0)
-            val req = Request.Builder()
-                .url(spec.url)
-                .apply {
-                    for ((k, v) in spec.headers) {
-                        header(k, v)
+            val headerCandidates = buildDownloadHeaderCandidates(spec.headers)
+            var lastCode = 0
+            var lastErrBody = ""
+            for (headers in headerCandidates) {
+                val req = Request.Builder()
+                    .url(spec.url)
+                    .apply {
+                        for ((k, v) in headers) {
+                            header(k, v)
+                        }
+                        if (rangeHeader != null) {
+                            header("Range", rangeHeader)
+                        }
                     }
-                    if (rangeHeader != null) {
-                        header("Range", rangeHeader)
+                    .get()
+                    .build()
+                val resp = httpClient.newCall(req).execute()
+                if (resp.isSuccessful) {
+                    val body = resp.body
+                    return object : InputStream() {
+                        private val delegate = body.byteStream()
+                        override fun read(): Int = delegate.read()
+                        override fun read(b: ByteArray, off: Int, len: Int): Int = delegate.read(b, off, len)
+                        override fun close() {
+                            delegate.close()
+                            resp.close()
+                        }
                     }
                 }
-                .get()
-                .build()
-            val resp = httpClient.newCall(req).execute()
-            if (resp.isSuccessful) {
-                val body = resp.body ?: run {
-                    resp.close()
-                    throw IOException("Empty response body for $norm")
-                }
-                return object : InputStream() {
-                    private val delegate = body.byteStream()
-                    override fun read(): Int = delegate.read()
-                    override fun read(b: ByteArray, off: Int, len: Int): Int = delegate.read(b, off, len)
-                    override fun close() {
-                        delegate.close()
-                        resp.close()
-                    }
+                lastCode = resp.code
+                lastErrBody = resp.body.string()
+                resp.close()
+                if (!(lastCode == 403 && lastErrBody.contains("SignatureDoesNotMatch"))) {
+                    break
                 }
             }
-            val code = resp.code
-            val errBody = resp.body?.string()
-            resp.close()
-            if ((code == 401 || code == 403 || code == 412) && attempt == 0) {
+            if ((lastCode == 401 || lastCode == 403 || lastCode == 412) && attempt == 0) {
                 downloadSpecCache.remove(specKey)
                 continue
             }
-            throw FileSystemException(norm, null, "Download failed HTTP $code: ${errBody?.take(200)}")
+            throw FileSystemException(norm, null, "Download failed HTTP $lastCode: ${lastErrBody.take(200)}")
         }
         throw IOException("Failed to open stream for $norm")
+    }
+
+    private fun buildDownloadHeaderCandidates(baseHeaders: Map<String, String>): List<Map<String, String>> {
+        val candidates = ArrayList<Map<String, String>>(4)
+        candidates += baseHeaders
+        val currentReferer = baseHeaders.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
+        if (currentReferer != null) {
+            val fallbacks = listOf(
+                "https://www.aliyundrive.com/",
+                "https://www.alipan.com/",
+                "https://alipan.com/"
+            )
+            for (ref in fallbacks) {
+                if (!ref.equals(currentReferer, ignoreCase = true)) {
+                    candidates += LinkedHashMap(baseHeaders).apply {
+                        keys.removeAll { it.equals("Referer", ignoreCase = true) }
+                        put("Referer", ref)
+                    }
+                }
+            }
+            candidates += LinkedHashMap(baseHeaders).apply {
+                keys.removeAll { it.equals("Referer", ignoreCase = true) }
+            }
+        }
+        return candidates
     }
 
     @Throws(IOException::class)
@@ -346,14 +377,21 @@ internal object CloudDriveClient {
         private val existingTargetPath: String?,
         private val fileName: String,
         private val tempFile: File
-    ) : OutputStream(), AbortableOutputStream {
+    ) : OutputStream(), AbortableOutputStream, DeferredProgressOutputStream {
         private val fileOut = FileOutputStream(tempFile)
         private var closed = false
         @Volatile
         private var aborted = false
+        private var progressIntervalMillis = 200L
+        private var progressListener: ((Long) -> Unit)? = null
 
         override fun abort() {
             aborted = true
+        }
+
+        override fun setUploadProgressListener(intervalMillis: Long, listener: ((Long) -> Unit)?) {
+            progressIntervalMillis = intervalMillis
+            progressListener = listener
         }
 
         override fun write(b: Int) {
@@ -379,14 +417,42 @@ internal object CloudDriveClient {
                 }
                 val creds = requireCredentials(authority)
                 val mimeType = CloudDriveUploadHelpers.guessMimeType(fileName)
+                val listener = progressListener
+                var totalReported = 0L
+                var pending = 0L
+                var lastEmitMs = System.currentTimeMillis()
+                val uploadProgress: ((Long) -> Unit)? = listener?.let { cb ->
+                    { delta ->
+                        if (delta > 0L) {
+                            totalReported += delta
+                            pending += delta
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmitMs >= progressIntervalMillis) {
+                                cb(pending)
+                                pending = 0L
+                                lastEmitMs = now
+                            }
+                        }
+                    }
+                }
                 backendFor(authority.driveType).uploadFile(
                     authority = authority,
                     credentials = creds,
                     parentId = parentId,
                     fileName = fileName,
                     localFile = tempFile,
-                    mimeType = mimeType
+                    mimeType = mimeType,
+                    onProgress = uploadProgress
                 )
+                if (listener != null) {
+                    if (pending > 0L) {
+                        listener(pending)
+                    }
+                    val remaining = tempFile.length() - totalReported
+                    if (remaining > 0L) {
+                        listener(remaining)
+                    }
+                }
                 invalidateCache(authority)
             } finally {
                 tempFile.delete()

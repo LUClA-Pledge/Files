@@ -7,6 +7,7 @@ package me.zhanghai.android.files.provider.clouddrive
 
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -16,6 +17,10 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.time.Instant
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Base64
 import java.util.Calendar
 import java.util.TimeZone
@@ -25,6 +30,12 @@ internal class Pan123Backend(
     private val httpClient: OkHttpClient
 ) : CloudDriveBackend {
     override val driveType: CloudDriveType = CloudDriveType.PAN123
+
+    private val http1Client: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .build()
+    }
 
     fun makeSign(path: String, ts: Long = System.currentTimeMillis() / 1000L): Pair<String, String> {
         val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
@@ -138,7 +149,7 @@ internal class Pan123Backend(
                 if (fid.isBlank()) continue
                 val isDir = item.optInt("Type", 0) == 1
                 val updatedStr = item.optString("UpdateAt", "")
-                val modified = runCatching { Instant.parse(updatedStr) }.getOrDefault(Instant.EPOCH)
+                val modified = parseTime(updatedStr)
                 val etag = item.optString("Etag")
                 val meta = "${item.optString("S3KeyFlag")}|$etag|${item.optString("StorageNode")}"
                 all += CloudNode(
@@ -279,7 +290,8 @@ internal class Pan123Backend(
         parentId: String,
         fileName: String,
         localFile: File,
-        mimeType: String
+        mimeType: String,
+        onProgress: ((Long) -> Unit)?
     ) {
         val fileSize = localFile.length()
         val etag = CloudDriveUploadHelpers.md5Hex(localFile)
@@ -321,7 +333,8 @@ internal class Pan123Backend(
                 secretKey = secretKey,
                 securityToken = data.optString("SessionToken"),
                 region = "123pan",
-                localFile = localFile
+                localFile = localFile,
+                onProgress = onProgress
             )
             postAuth(
                 FILE_UPLOAD_COMPLETE_URL,
@@ -365,14 +378,46 @@ internal class Pan123Backend(
             }
             val start = index * chunkSize
             val len = minOf(chunkSize, fileSize - start)
-            val putReq = Request.Builder()
-                .url(presignedUrl)
-                .put(CloudDriveUploadHelpers.fileSliceRequestBody(localFile, start, len, octetStream))
-                .build()
-            httpClient.newCall(putReq).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw IOException("123 Pan upload part $partNum failed (${resp.code})")
+            val backoffMs = longArrayOf(500L, 1500L)
+            val attemptTracker = CloudDriveUploadHelpers.newPartProgressTracker(onProgress)
+            var lastError: IOException? = null
+            var uploaded = false
+            for (attempt in 0..2) {
+                val putReq = Request.Builder()
+                    .url(presignedUrl)
+                    .put(
+                        CloudDriveUploadHelpers.fileSliceRequestBody(
+                            localFile, start, len, octetStream, attemptTracker()
+                        )
+                    )
+                    .build()
+                try {
+                    http1Client.newCall(putReq).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            uploaded = true
+                            return@use
+                        }
+                        val err = IOException("123 Pan upload part $partNum failed (${resp.code})")
+                        if (resp.code in 400..499 && resp.code != 408 && resp.code != 429) {
+                            throw err
+                        }
+                        lastError = err
+                    }
+                } catch (e: IOException) {
+                    lastError = e
                 }
+                if (uploaded) break
+                if (attempt < backoffMs.size) {
+                    try {
+                        Thread.sleep(backoffMs[attempt])
+                    } catch (ie: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw IOException("123 Pan upload interrupted", ie)
+                    }
+                }
+            }
+            if (!uploaded) {
+                throw (lastError ?: IOException("123 Pan upload part $partNum failed"))
             }
         }
 
@@ -534,6 +579,20 @@ internal class Pan123Backend(
         private const val DART_UA = "Dart/3.12 (dart:io)"
         private const val DEFAULT_LOGIN_UUID = "0123456789abcdef0123456789abcdef"
         private val JSON_MEDIA_TYPE = "application/json; charset=UTF-8".toMediaType()
+        private val SPACE_DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+
+        internal fun parseTime(raw: String): Instant {
+            val s = raw.trim()
+            if (s.isEmpty()) return Instant.EPOCH
+            return runCatching { OffsetDateTime.parse(s).toInstant() }.getOrNull()
+                ?: runCatching { Instant.parse(s) }.getOrNull()
+                ?: runCatching {
+                    LocalDateTime.parse(s, SPACE_DATE_TIME_FORMATTER)
+                        .atZone(ZoneId.systemDefault())
+                        .toInstant()
+                }.getOrNull()
+                ?: Instant.EPOCH
+        }
 
         fun newLoginUuid(): String {
             val rnd = ThreadLocalRandom.current()

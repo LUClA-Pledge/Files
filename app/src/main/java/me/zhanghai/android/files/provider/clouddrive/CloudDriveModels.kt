@@ -161,6 +161,7 @@ internal interface CloudDriveBackend {
         parentId: String,
         fileName: String,
         localFile: File,
-        mimeType: String
+        mimeType: String,
+        onProgress: ((Long) -> Unit)? = null
     )
 }

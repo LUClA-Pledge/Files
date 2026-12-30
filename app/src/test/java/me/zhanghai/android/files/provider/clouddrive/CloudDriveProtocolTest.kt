@@ -237,4 +237,31 @@ class CloudDriveProtocolTest {
         assertTrue(LanzouBackend.parseLanzouTime("2026-12-30").isAfter(Instant.EPOCH))
         assertTrue(LanzouBackend.parseLanzouTime("昨天 12:30").isAfter(Instant.EPOCH))
     }
+
+    @Test
+    fun tianyiQuotaIncludesFamilyCapacity() {
+        val both = JSONObject()
+            .put("cloudCapacityInfo", JSONObject().put("totalSize", 1000L).put("usedSize", 200L))
+            .put("familyCapacityInfo", JSONObject().put("totalSize", 5000L).put("usedSize", 800L))
+        val quotaBoth = TianyiBackend.parseQuotaJson(both)
+        assertNotNull(quotaBoth)
+        assertEquals(6000L, quotaBoth!!.totalBytes)
+        assertEquals(1000L, quotaBoth.usedBytes)
+
+        val personalOnly = JSONObject()
+            .put("cloudCapacityInfo", JSONObject().put("totalSize", 1000L).put("usedSize", 200L))
+        val quotaPersonal = TianyiBackend.parseQuotaJson(personalOnly)
+        assertNotNull(quotaPersonal)
+        assertEquals(1000L, quotaPersonal!!.totalBytes)
+        assertEquals(200L, quotaPersonal.usedBytes)
+
+        assertNull(TianyiBackend.parseQuotaJson(JSONObject()))
+    }
+
+    @Test
+    fun pan123TimestampParsing() {
+        assertEquals(Instant.parse("2026-12-30T08:40:00Z"), Pan123Backend.parseTime("2026-12-30T16:40:00+08:00"))
+        assertEquals(Instant.parse("2026-12-30T08:40:00Z"), Pan123Backend.parseTime("2026-12-30T08:40:00Z"))
+        assertEquals(Instant.EPOCH, Pan123Backend.parseTime(""))
+    }
 }

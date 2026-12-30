@@ -6,7 +6,9 @@
 package me.zhanghai.android.files.provider.clouddrive
 
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -113,6 +115,12 @@ internal class QuarkUcBackend(
         val downloadUrl: String,
         val label: String
     )
+
+    private val http1Client: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .build()
+    }
 
     private val config: Config = when (driveType) {
         CloudDriveType.QUARK -> Config(
@@ -238,7 +246,11 @@ internal class QuarkUcBackend(
                 if (fid.isBlank()) continue
                 val name = item.optString("file_name").ifEmpty { item.optString("fname") }
                 val updatedAt = item.optLong("updated_at", 0L)
-                val modified = if (updatedAt > 0L) Instant.ofEpochMilli(updatedAt) else Instant.EPOCH
+                val modified = when {
+                    updatedAt > 10_000_000_000L -> Instant.ofEpochMilli(updatedAt)
+                    updatedAt > 0L -> Instant.ofEpochSecond(updatedAt)
+                    else -> Instant.EPOCH
+                }
                 val isDir = item.optBoolean("dir", false)
                 result += CloudNode(
                     id = fid,
@@ -363,7 +375,8 @@ internal class QuarkUcBackend(
         parentId: String,
         fileName: String,
         localFile: File,
-        mimeType: String
+        mimeType: String,
+        onProgress: ((Long) -> Unit)?
     ) {
         val fileSize = localFile.length()
         if (fileSize <= 0L) {
@@ -425,33 +438,63 @@ internal class QuarkUcBackend(
 
         val partCount = maxOf(1L, (fileSize + partSize - 1L) / partSize)
         val etags = ArrayList<String>(partCount.toInt())
-        val partMediaType = mimeType.toMediaType()
+        val partMediaType = mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
+        val effectiveContentType = partMediaType.toString()
+        val backoffMs = longArrayOf(500L, 1500L)
         for (index in 0 until partCount) {
             val partNum = index + 1
             val start = index * partSize
             val len = minOf(partSize, fileSize - start)
-            val date = CloudDriveUploadHelpers.httpDateRfc1123()
-            val authMeta = "PUT\n\n$mimeType\n$date\n" +
-                "x-oss-date:$date\nx-oss-user-agent:$OSS_AGENT\n" +
-                "/$bucket/$objectKey?partNumber=$partNum&uploadId=$uploadId"
-            val authKey = authorizeOss(authMeta)
-            val putReq = Request.Builder()
-                .url("$address?partNumber=$partNum&uploadId=$uploadId")
-                .header("Authorization", authKey)
-                .header("Referer", config.referer)
-                .header("User-Agent", config.apiUa)
-                .header("x-oss-date", date)
-                .header("x-oss-user-agent", OSS_AGENT)
-                .put(CloudDriveUploadHelpers.fileSliceRequestBody(localFile, start, len, partMediaType))
-                .build()
-            val etag = httpClient.newCall(putReq).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw IOException("${config.label} OSS part $partNum failed (${resp.code})")
+            val attemptTracker = CloudDriveUploadHelpers.newPartProgressTracker(onProgress)
+            var partEtag: String? = null
+            var lastError: IOException? = null
+            for (attempt in 0..2) {
+                val date = CloudDriveUploadHelpers.httpDateRfc1123()
+                val authMeta = "PUT\n\n$effectiveContentType\n$date\n" +
+                    "x-oss-date:$date\nx-oss-user-agent:$OSS_AGENT\n" +
+                    "/$bucket/$objectKey?partNumber=$partNum&uploadId=$uploadId"
+                val authKey = authorizeOss(authMeta)
+                val putReq = Request.Builder()
+                    .url("$address?partNumber=$partNum&uploadId=$uploadId")
+                    .header("Authorization", authKey)
+                    .header("Content-Type", effectiveContentType)
+                    .header("Referer", config.referer)
+                    .header("User-Agent", config.apiUa)
+                    .header("x-oss-date", date)
+                    .header("x-oss-user-agent", OSS_AGENT)
+                    .put(
+                        CloudDriveUploadHelpers.fileSliceRequestBody(
+                            localFile, start, len, partMediaType, attemptTracker()
+                        )
+                    )
+                    .build()
+                try {
+                    http1Client.newCall(putReq).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            partEtag = resp.header("ETag")?.takeIf { it.isNotBlank() }
+                                ?: throw IOException("${config.label} OSS part $partNum missing ETag")
+                            return@use
+                        }
+                        val err = IOException("${config.label} OSS part $partNum failed (${resp.code})")
+                        if (resp.code in 400..499 && resp.code != 408 && resp.code != 429) {
+                            throw err
+                        }
+                        lastError = err
+                    }
+                } catch (e: IOException) {
+                    lastError = e
                 }
-                resp.header("ETag")?.takeIf { it.isNotBlank() }
-                    ?: throw IOException("${config.label} OSS part $partNum missing ETag")
+                if (partEtag != null) break
+                if (attempt < backoffMs.size) {
+                    try {
+                        Thread.sleep(backoffMs[attempt])
+                    } catch (ie: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw IOException("${config.label} OSS upload interrupted", ie)
+                    }
+                }
             }
-            etags.add(etag)
+            etags.add(partEtag ?: throw (lastError ?: IOException("${config.label} OSS part $partNum failed")))
         }
 
         val xml = CloudDriveUploadHelpers.completeMultipartXml(etags)
@@ -476,7 +519,7 @@ internal class QuarkUcBackend(
             .header("x-oss-user-agent", OSS_AGENT)
             .post(xmlBytes.toRequestBody("application/xml".toMediaType()))
             .build()
-        httpClient.newCall(mergeReq).execute().use { resp ->
+        http1Client.newCall(mergeReq).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful || CloudDriveUploadHelpers.hasXmlError(body)) {
                 throw IOException("${config.label} OSS merge failed (${resp.code})")
@@ -574,10 +617,11 @@ internal class QuarkUcBackend(
             }
             val status = json.optInt("status", 0)
             val errCode = json.optInt("code", 0)
-            if (status == 200 || errCode == 0) {
+            val statusOk = !json.has("status") || status in 200..299
+            if (code in 200..299 && statusOk && errCode == 0) {
                 return json to currentCookie
             }
-            if ((code == 401 || errCode == 31001) && attempt == 0) {
+            if ((code == 401 || status == 401 || errCode == 31001) && attempt == 0) {
                 val refreshed = refreshSession(currentCookie)
                 if (refreshed != null) {
                     currentCookie = refreshed
