@@ -483,6 +483,9 @@
     <string name="storage_edit_sftp_server_private_key_password_error_invalid">无效私钥密码</string>
     <string name="storage_edit_sftp_server_connect_and_add">连接并添加</string>
     <string name="storage_edit_sftp_server_add">添加</string>
+    <string name="storage_edit_sftp_server_trusted_host_key">已信任的主机密钥</string>
+    <string name="storage_edit_sftp_server_reset_host_key">重置</string>
+    <string name="storage_edit_sftp_server_host_key_reset_toast">已清除信任的主机密钥，下次连接将重新信任服务器密钥</string>
     <string name="storage_add_lan_smb_server_loading">正在搜索 SMB 服务器…</string>
     <string name="storage_add_lan_smb_server_add">手动添加</string>
     <string name="storage_edit_smb_server_title_edit">编辑 SMB 服务器</string>

@@ -3,6 +3,7 @@ package me.zhanghai.android.files.category
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.media.MediaMetadataRetriever
+import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Size
@@ -118,25 +119,8 @@ class CategoryThumbnailFetcher(
         if (mimeType.isImage) {
             val isVectorOrAnimated = ext == "svg" || ext == "gif" ||
                 mimeType.value == "image/svg+xml" || mimeType.value == "image/gif"
-            if (!isVectorOrAnimated && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                item.mediaStoreUri?.let { uri ->
-                    val thumbnail = runWithCancellationSignal { signal ->
-                        runCatching {
-                            context.contentResolver.loadThumbnail(
-                                uri,
-                                Size(targetWidth.coerceAtMost(512), targetHeight.coerceAtMost(512)),
-                                signal
-                            )
-                        }.getOrNull()
-                    }
-                    if (thumbnail != null) {
-                        return ImageFetchResult(
-                            image = thumbnail.toDrawable(context.resources).asImage(),
-                            isSampled = true,
-                            dataSource = DataSource.DISK
-                        )
-                    }
-                }
+            if (!isVectorOrAnimated) {
+                loadMediaStoreThumbnail(item.mediaStoreUri, targetWidth, targetHeight)?.let { return it }
             }
             return SourceFetchResult(
                 source = ImageSource(FileInputStream(file).source().buffer(), options.fileSystem),
@@ -147,25 +131,8 @@ class CategoryThumbnailFetcher(
 
         // 4. Video & Audio
         if (mimeType.isMedia) {
-            if (mimeType.isVideo && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                item.mediaStoreUri?.let { uri ->
-                    val thumbnail = runWithCancellationSignal { signal ->
-                        runCatching {
-                            context.contentResolver.loadThumbnail(
-                                uri,
-                                Size(targetWidth.coerceAtMost(512), targetHeight.coerceAtMost(512)),
-                                signal
-                            )
-                        }.getOrNull()
-                    }
-                    if (thumbnail != null) {
-                        return ImageFetchResult(
-                            image = thumbnail.toDrawable(context.resources).asImage(),
-                            isSampled = true,
-                            dataSource = DataSource.DISK
-                        )
-                    }
-                }
+            if (mimeType.isVideo) {
+                loadMediaStoreThumbnail(item.mediaStoreUri, targetWidth, targetHeight)?.let { return it }
             }
             if (item.path.isMediaMetadataRetrieverCompatible) {
                 val embeddedPicture = runCatching {
@@ -219,6 +186,28 @@ class CategoryThumbnailFetcher(
         }
 
         return null
+    }
+
+    private suspend fun loadMediaStoreThumbnail(
+        uri: Uri?,
+        targetWidth: Int,
+        targetHeight: Int
+    ): ImageFetchResult? {
+        if (uri == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val thumbnail = runWithCancellationSignal { signal ->
+            runCatching {
+                context.contentResolver.loadThumbnail(
+                    uri,
+                    Size(targetWidth.coerceAtMost(512), targetHeight.coerceAtMost(512)),
+                    signal
+                )
+            }.getOrNull()
+        } ?: return null
+        return ImageFetchResult(
+            image = thumbnail.toDrawable(context.resources).asImage(),
+            isSampled = true,
+            dataSource = DataSource.DISK
+        )
     }
 
     class Factory(private val context: Context) : Fetcher.Factory<CategoryFileItem> {

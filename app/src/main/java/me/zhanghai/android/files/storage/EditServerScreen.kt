@@ -31,9 +31,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import me.zhanghai.android.files.R
+import me.zhanghai.android.files.provider.common.newDirectoryStream
 import me.zhanghai.android.files.ui.AppScaffold
 import me.zhanghai.android.files.util.ActionState
+import me.zhanghai.android.files.util.isFinished
 import me.zhanghai.android.files.util.isReady
 import me.zhanghai.android.files.util.showToast
 
@@ -157,6 +166,46 @@ private fun ServerForm(
             exit = fadeOut()
         ) {
             CircularProgressIndicator()
+        }
+    }
+}
+
+abstract class BaseEditServerViewModel<S : Storage>(
+    private val addTransientServer: (S) -> Unit,
+    private val removeTransientServer: (S) -> Unit
+) : ViewModel() {
+    private val _connectState = MutableStateFlow<ActionState<S, Unit>>(ActionState.Ready())
+    val connectState = _connectState.asStateFlow()
+
+    fun connect(server: S) {
+        viewModelScope.launch {
+            check(_connectState.value.isReady)
+            _connectState.value = ActionState.Running(server)
+            _connectState.value = try {
+                runInterruptible(Dispatchers.IO) {
+                    addTransientServer(server)
+                    try {
+                        val path = checkNotNull(server.path)
+                        path.fileSystem.use {
+                            path.newDirectoryStream().use { stream ->
+                                stream.iterator().hasNext()
+                            }
+                        }
+                    } finally {
+                        removeTransientServer(server)
+                    }
+                }
+                ActionState.Success(server, Unit)
+            } catch (e: Exception) {
+                ActionState.Error(server, e)
+            }
+        }
+    }
+
+    fun finishConnecting() {
+        viewModelScope.launch {
+            check(_connectState.value.isFinished)
+            _connectState.value = ActionState.Ready()
         }
     }
 }

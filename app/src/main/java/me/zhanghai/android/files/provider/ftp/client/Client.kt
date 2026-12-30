@@ -17,6 +17,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Collections
 import java.util.Locale
 import java.util.WeakHashMap
+import java.util.concurrent.TimeUnit
 import java8.nio.channels.SeekableByteChannel
 import me.zhanghai.android.files.provider.common.DelegateInputStream
 import me.zhanghai.android.files.provider.common.DelegateOutputStream
@@ -39,7 +40,12 @@ object Client {
     @Volatile
     lateinit var authenticator: Authenticator
 
-    private val clientPool = mutableMapOf<Authority, MutableList<FTPClient>>()
+    private data class PooledClient(
+        val client: FTPClient,
+        val releasedAtNanos: Long
+    )
+
+    private val clientPool = mutableMapOf<Authority, MutableList<PooledClient>>()
 
     private val directoryFilesCache = Collections.synchronizedMap(WeakHashMap<Path, FTPFile>())
 
@@ -66,15 +72,21 @@ object Client {
         return createClient(authority)
     }
 
-    private fun acquireClientUnchecked(authority: Authority): FTPClient? =
-        synchronized(clientPool) {
-            val pooledClients = clientPool[authority] ?: return null
-            pooledClients.removeLastOrNull().also {
-                if (pooledClients.isEmpty()) {
-                    clientPool -= authority
-                }
+    private fun acquireClientUnchecked(authority: Authority): FTPClient? {
+        val now = System.nanoTime()
+        val expired = mutableListOf<FTPClient>()
+        val selected = synchronized(clientPool) {
+            evictExpiredLocked(now, expired)
+            val pooledClients = clientPool[authority] ?: return@synchronized null
+            val entry = pooledClients.removeLastOrNull()
+            if (pooledClients.isEmpty()) {
+                clientPool -= authority
             }
+            entry?.client
         }
+        expired.forEach(::closeClient)
+        return selected
+    }
 
     @Throws(IOException::class)
     private fun createClient(authority: Authority): FTPClient {
@@ -128,13 +140,34 @@ object Client {
             client.disconnect()
             return
         }
-        // FIXME: Disconnect clients based on time.
-        if (false) {
-            closeClient(client)
-            return
-        }
+        val now = System.nanoTime()
+        val evicted = mutableListOf<FTPClient>()
         synchronized(clientPool) {
-            clientPool.getOrPut(authority) { mutableListOf() } += client
+            evictExpiredLocked(now, evicted)
+            val pooledClients = clientPool.getOrPut(authority) { mutableListOf() }
+            while (pooledClients.size >= MAX_IDLE_CLIENTS_PER_HOST) {
+                evicted += pooledClients.removeAt(0).client
+            }
+            pooledClients += PooledClient(client, now)
+        }
+        evicted.forEach(::closeClient)
+    }
+
+    private fun evictExpiredLocked(nowNanos: Long, expired: MutableList<FTPClient>) {
+        val iterator = clientPool.entries.iterator()
+        while (iterator.hasNext()) {
+            val list = iterator.next().value
+            val listIter = list.iterator()
+            while (listIter.hasNext()) {
+                val entry = listIter.next()
+                if (nowNanos - entry.releasedAtNanos > IDLE_TIMEOUT_NANOS) {
+                    expired += entry.client
+                    listIter.remove()
+                }
+            }
+            if (list.isEmpty()) {
+                iterator.remove()
+            }
         }
     }
 
@@ -291,14 +324,19 @@ object Client {
     fun openByteChannel(path: Path, isAppend: Boolean): SeekableByteChannel {
         val authority = path.authority
         val client = acquireClient(authority)
-        if (!client.hasFeature(FTPCmd.REST)) {
-            throw IOException("Missing feature ${FTPCmd.REST.command}")
+        try {
+            if (!client.hasFeature(FTPCmd.REST)) {
+                throw IOException("Missing feature ${FTPCmd.REST.command}")
+            }
+            return NotifyEntryModifiedSeekableByteChannel(
+                FileByteChannel(
+                    client, { releaseClient(authority, client) }, path.remotePath, isAppend
+                ), path as Java8Path
+            )
+        } catch (t: Throwable) {
+            releaseClient(authority, client)
+            throw t
         }
-        return NotifyEntryModifiedSeekableByteChannel(
-            FileByteChannel(
-                client, { releaseClient(authority, client) }, path.remotePath, isAppend
-            ), path as Java8Path
-        )
     }
 
     @Throws(IOException::class)
@@ -389,4 +427,6 @@ object Client {
     private const val IO_TIMEOUT_MILLIS = 60_000
     private const val KEEP_ALIVE_INTERVAL_SECONDS = 30L
     private const val KEEP_ALIVE_REPLY_TIMEOUT_MILLIS = 10_000
+    private const val MAX_IDLE_CLIENTS_PER_HOST = 4
+    private val IDLE_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(90)
 }

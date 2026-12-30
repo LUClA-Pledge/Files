@@ -9,6 +9,7 @@ import java8.nio.file.FileAlreadyExistsException
 import java8.nio.file.NoSuchFileException
 import java8.nio.file.StandardCopyOption
 import me.zhanghai.android.files.provider.common.CopyOptions
+import me.zhanghai.android.files.provider.common.SafeReplaceHelper
 import me.zhanghai.android.files.provider.common.copyTo
 import me.zhanghai.android.files.provider.ftp.client.Client
 import java.io.IOException
@@ -38,24 +39,51 @@ internal object FtpCopyMove {
             if (!copyOptions.replaceExisting) {
                 throw FileAlreadyExistsException(source.toString(), target.toString(), null)
             }
-            try {
-                Client.delete(target, targetFile.isDirectory)
-            } catch (e: IOException) {
-                throw e.toFileSystemExceptionForFtp(target.toString())
-            }
+        }
+        val targetParent = target.parent
+        val targetName = target.fileName?.toString()
+        val makeBackupPath: (FtpPath) -> FtpPath = { existing ->
+            (existing.parent ?: target).resolve(
+                SafeReplaceHelper.uniqueSiblingName(existing.fileName?.toString().orEmpty(), "bak")
+            )
         }
         when {
             sourceFile.isDirectory -> {
-                try {
-                    Client.createDirectory(target)
-                } catch (e: IOException) {
-                    throw e.toFileSystemExceptionForFtp(target.toString())
+                SafeReplaceHelper.replaceExistingTargetSafely(
+                    target = target,
+                    targetExists = targetFile != null,
+                    makeBackupPath = makeBackupPath,
+                    rename = { from, to ->
+                        try {
+                            Client.renameFile(from, to)
+                        } catch (e: IOException) {
+                            throw e.toFileSystemExceptionForFtp(from.toString(), to.toString())
+                        }
+                    },
+                    delete = { path ->
+                        try {
+                            Client.delete(path, targetFile?.isDirectory == true)
+                        } catch (e: IOException) {
+                            throw e.toFileSystemExceptionForFtp(path.toString())
+                        }
+                    }
+                ) {
+                    try {
+                        Client.createDirectory(target)
+                    } catch (e: IOException) {
+                        throw e.toFileSystemExceptionForFtp(target.toString())
+                    }
                 }
                 copyOptions.progressListener?.invoke(sourceSize)
             }
             sourceFile.isSymbolicLink ->
                 throw UnsupportedOperationException("Cannot copy symbolic links")
             else -> {
+                val stagedTarget = if (targetFile != null && targetParent != null && targetName != null) {
+                    targetParent.resolve(SafeReplaceHelper.uniqueSiblingName(targetName, "tmp"))
+                } else {
+                    target
+                }
                 val sourceInputStream = try {
                     Client.retrieveFile(source)
                 } catch (e: IOException) {
@@ -63,9 +91,9 @@ internal object FtpCopyMove {
                 }
                 try {
                     val targetOutputStream = try {
-                        Client.storeFile(target)
+                        Client.storeFile(stagedTarget)
                     } catch (e: IOException) {
-                        throw e.toFileSystemExceptionForFtp(target.toString())
+                        throw e.toFileSystemExceptionForFtp(stagedTarget.toString())
                     }
                     var successful = false
                     try {
@@ -78,11 +106,11 @@ internal object FtpCopyMove {
                         try {
                             targetOutputStream.close()
                         } catch (e: IOException) {
-                            throw e.toFileSystemExceptionForFtp(target.toString())
+                            throw e.toFileSystemExceptionForFtp(stagedTarget.toString())
                         } finally {
                             if (!successful) {
                                 try {
-                                    Client.delete(target, sourceFile.isDirectory)
+                                    Client.delete(stagedTarget, sourceFile.isDirectory)
                                 } catch (e: IOException) {
                                     e.printStackTrace()
                                 }
@@ -94,6 +122,33 @@ internal object FtpCopyMove {
                         sourceInputStream.close()
                     } catch (e: IOException) {
                         throw e.toFileSystemExceptionForFtp(source.toString())
+                    }
+                }
+                if (stagedTarget != target) {
+                    try {
+                        SafeReplaceHelper.commitStagedFile(
+                            staged = stagedTarget,
+                            target = target,
+                            targetExists = targetFile != null,
+                            makeBackupPath = makeBackupPath,
+                            rename = { from, to ->
+                                try {
+                                    Client.renameFile(from, to)
+                                } catch (e: IOException) {
+                                    throw e.toFileSystemExceptionForFtp(from.toString(), to.toString())
+                                }
+                            },
+                            delete = { path ->
+                                try {
+                                    Client.delete(path, targetFile?.isDirectory == true)
+                                } catch (e: IOException) {
+                                    throw e.toFileSystemExceptionForFtp(path.toString())
+                                }
+                            }
+                        )
+                    } catch (e: Throwable) {
+                        runCatching { Client.delete(stagedTarget, false) }
+                        throw e
                     }
                 }
             }
@@ -133,15 +188,34 @@ internal object FtpCopyMove {
             if (!copyOptions.replaceExisting) {
                 throw FileAlreadyExistsException(source.toString(), target.toString(), null)
             }
-            try {
-                Client.delete(target, targetFile.isDirectory)
-            } catch (e: IOException) {
-                throw e.toFileSystemExceptionForFtp(target.toString())
-            }
         }
         var renameSuccessful = false
         try {
-            Client.renameFile(source, target)
+            SafeReplaceHelper.replaceExistingTargetSafely(
+                target = target,
+                targetExists = targetFile != null,
+                makeBackupPath = { existing ->
+                    (existing.parent ?: target).resolve(
+                        SafeReplaceHelper.uniqueSiblingName(existing.fileName?.toString().orEmpty(), "bak")
+                    )
+                },
+                rename = { from, to ->
+                    try {
+                        Client.renameFile(from, to)
+                    } catch (e: IOException) {
+                        throw e.toFileSystemExceptionForFtp(from.toString(), to.toString())
+                    }
+                },
+                delete = { path ->
+                    try {
+                        Client.delete(path, targetFile?.isDirectory == true)
+                    } catch (e: IOException) {
+                        throw e.toFileSystemExceptionForFtp(path.toString())
+                    }
+                }
+            ) {
+                Client.renameFile(source, target)
+            }
             renameSuccessful = true
         } catch (e: IOException) {
             if (copyOptions.atomicMove) {

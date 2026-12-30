@@ -54,7 +54,9 @@ import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.zhanghai.android.files.R
 import kotlinx.parcelize.Parcelize
 import me.zhanghai.android.files.app.AppActivity
@@ -290,9 +292,9 @@ private data object AdvancedSettingsDestination : Destination {
 private fun CrashReportsPreference() {
     val context = LocalContext.current
     val navigator = LocalNavigator.current
-    var reportCount by remember { mutableStateOf(CrashReporter.listReports(context).size) }
+    var reportCount by remember { mutableStateOf(0) }
     LaunchedEffect(Unit) {
-        reportCount = CrashReporter.listReports(context).size
+        reportCount = withContext(Dispatchers.IO) { CrashReporter.listReports(context).size }
     }
     Preference(
         title = stringResource(R.string.settings_crash_reports_title),
@@ -317,16 +319,26 @@ private data object CrashReportsDestination : Destination {
 @Composable
 private fun CrashReportsScreen() {
     val context = LocalContext.current
-    var reports by remember { mutableStateOf(CrashReporter.listReports(context)) }
+    val scope = rememberCoroutineScope()
+    var reports by remember { mutableStateOf<List<Pair<java.io.File, String>>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        reports = withContext(Dispatchers.IO) {
+            CrashReporter.listReports(context).map { file ->
+                file to CrashReporter.extractSummaryFromFile(file)
+            }
+        }
+    }
     AppScaffold(
         title = stringResource(R.string.settings_crash_reports_title),
         actions = {
             if (reports.isNotEmpty()) {
                 TextButton(
                     onClick = {
-                        CrashReporter.clearReports(context)
-                        reports = emptyList()
-                        context.showToast(R.string.settings_crash_reports_cleared)
+                        scope.launch {
+                            withContext(Dispatchers.IO) { CrashReporter.clearReports(context) }
+                            reports = emptyList()
+                            context.showToast(R.string.settings_crash_reports_cleared)
+                        }
                     }
                 ) {
                     Text(stringResource(R.string.settings_crash_reports_clear))
@@ -347,12 +359,7 @@ private fun CrashReportsScreen() {
                     modifier = Modifier.padding(24.dp)
                 )
             } else {
-                for (file in reports) {
-                    val summary = remember(file.absolutePath, file.lastModified()) {
-                        runCatching {
-                            CrashReporter.extractSummary(file.readText(Charsets.UTF_8))
-                        }.getOrDefault(file.name)
-                    }
+                for ((file, summary) in reports) {
                     Preference(
                         title = file.name,
                         summary = summary,

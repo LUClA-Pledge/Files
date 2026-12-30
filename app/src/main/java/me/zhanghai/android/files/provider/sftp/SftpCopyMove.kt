@@ -12,6 +12,7 @@ import java8.nio.file.FileSystemException
 import java8.nio.file.NoSuchFileException
 import java8.nio.file.StandardCopyOption
 import me.zhanghai.android.files.provider.common.CopyOptions
+import me.zhanghai.android.files.provider.common.SafeReplaceHelper
 import me.zhanghai.android.files.provider.common.copyTo
 import me.zhanghai.android.files.provider.common.newInputStream
 import me.zhanghai.android.files.provider.common.newOutputStream
@@ -71,17 +72,19 @@ internal object SftpCopyMove {
                 }
             }
             .build()
+        val targetParent = target.parent
+        val targetName = target.fileName?.toString()
+        val makeBackupPath: (SftpPath) -> SftpPath = { existing ->
+            (existing.parent ?: target).resolve(
+                SafeReplaceHelper.uniqueSiblingName(existing.fileName?.toString().orEmpty(), "bak")
+            )
+        }
         when (sourceType) {
             FileMode.Type.REGULAR -> {
-                if (targetAttributes != null) {
-                    try {
-                        Client.remove(target)
-                    } catch (e: ClientException) {
-                        val exception = e.toFileSystemException(target.toString())
-                        if (exception !is NoSuchFileException) {
-                            throw exception
-                        }
-                    }
+                val stagedTarget = if (targetAttributes != null && targetParent != null && targetName != null) {
+                    targetParent.resolve(SafeReplaceHelper.uniqueSiblingName(targetName, "tmp"))
+                } else {
+                    target
                 }
                 val sourceInputStream = try {
                     Client.openByteChannel(source, enumSetOf(OpenMode.READ), FileAttributes.EMPTY)
@@ -90,13 +93,13 @@ internal object SftpCopyMove {
                 }.newInputStream()
                 try {
                     val targetFlags = enumSetOf(OpenMode.WRITE, OpenMode.TRUNC, OpenMode.CREAT)
-                    if (!copyOptions.replaceExisting) {
+                    if (!copyOptions.replaceExisting || stagedTarget != target) {
                         targetFlags += OpenMode.EXCL
                     }
                     val targetOutputStream = try {
-                        Client.openByteChannel(target, targetFlags, sourceModeAttributes)
+                        Client.openByteChannel(stagedTarget, targetFlags, sourceModeAttributes)
                     } catch (e: ClientException) {
-                        throw e.toFileSystemException(target.toString())
+                        throw e.toFileSystemException(stagedTarget.toString())
                     }.newOutputStream()
                     var successful = false
                     try {
@@ -109,11 +112,11 @@ internal object SftpCopyMove {
                         try {
                             targetOutputStream.close()
                         } catch (e: IOException) {
-                            throw ClientException(e).toFileSystemException(target.toString())
+                            throw ClientException(e).toFileSystemException(stagedTarget.toString())
                         } finally {
                             if (!successful) {
                                 try {
-                                    Client.remove(target)
+                                    Client.remove(stagedTarget)
                                 } catch (e: ClientException) {
                                     e.printStackTrace()
                                 }
@@ -125,6 +128,33 @@ internal object SftpCopyMove {
                         sourceInputStream.close()
                     } catch (e: IOException) {
                         throw ClientException(e).toFileSystemException(source.toString())
+                    }
+                }
+                if (stagedTarget != target) {
+                    try {
+                        SafeReplaceHelper.commitStagedFile(
+                            staged = stagedTarget,
+                            target = target,
+                            targetExists = targetAttributes != null,
+                            makeBackupPath = makeBackupPath,
+                            rename = { from, to ->
+                                try {
+                                    Client.rename(from, to)
+                                } catch (e: ClientException) {
+                                    throw e.toFileSystemException(from.toString(), to.toString())
+                                }
+                            },
+                            delete = { path ->
+                                try {
+                                    Client.remove(path)
+                                } catch (e: ClientException) {
+                                    throw e.toFileSystemException(path.toString())
+                                }
+                            }
+                        )
+                    } catch (e: Throwable) {
+                        runCatching { Client.remove(stagedTarget) }
+                        throw e
                     }
                 }
             }
@@ -248,19 +278,43 @@ internal object SftpCopyMove {
             if (!copyOptions.replaceExisting) {
                 throw FileAlreadyExistsException(source.toString(), target.toString(), null)
             }
-            try {
-                Client.remove(target)
-            } catch (e: ClientException) {
-                throw e.toFileSystemException(target.toString())
-            }
         }
         var renameSuccessful = false
         try {
-            Client.rename(source, target)
+            SafeReplaceHelper.replaceExistingTargetSafely(
+                target = target,
+                targetExists = targetAttributes != null,
+                makeBackupPath = { existing ->
+                    (existing.parent ?: target).resolve(
+                        SafeReplaceHelper.uniqueSiblingName(existing.fileName?.toString().orEmpty(), "bak")
+                    )
+                },
+                rename = { from, to ->
+                    try {
+                        Client.rename(from, to)
+                    } catch (e: ClientException) {
+                        throw e.toFileSystemException(from.toString(), to.toString())
+                    }
+                },
+                delete = { path ->
+                    try {
+                        Client.remove(path)
+                    } catch (e: ClientException) {
+                        throw e.toFileSystemException(path.toString())
+                    }
+                }
+            ) {
+                Client.rename(source, target)
+            }
             renameSuccessful = true
         } catch (e: ClientException) {
             if (copyOptions.atomicMove) {
                 throw e.toFileSystemException(source.toString(), target.toString())
+            }
+            // Ignored.
+        } catch (e: IOException) {
+            if (copyOptions.atomicMove) {
+                throw e
             }
             // Ignored.
         }

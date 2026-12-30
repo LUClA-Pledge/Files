@@ -19,7 +19,6 @@ import net.schmizz.sshj.sftp.Response
 import net.schmizz.sshj.sftp.SFTPClient
 import net.schmizz.sshj.sftp.SFTPException
 import net.schmizz.sshj.transport.TransportException
-import net.schmizz.sshj.transport.verification.PromiscuousVerifier
 import net.schmizz.sshj.userauth.UserAuthException
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -426,7 +425,7 @@ object Client {
             val authentication = authenticator.getAuthentication(authority)
                 ?: throw ClientException("No authentication found for $authority")
             val sshClient = SSHClient().apply {
-                addHostKeyVerifier(PromiscuousVerifier())
+                addHostKeyVerifier(SftpHostKeyStore.default.verifier)
                 connectTimeout = CONNECT_TIMEOUT_MILLIS
                 timeout = IO_TIMEOUT_MILLIS
             }
@@ -434,7 +433,9 @@ object Client {
                 sshClient.connect(authority.host, authority.port)
             } catch (e: IOException) {
                 sshClient.closeSafe()
-                throw ClientException(e)
+                val hostKeyChanged = generateSequence<Throwable>(e) { it.cause }
+                    .firstOrNull { it is SftpHostKeyChangedException }
+                throw ClientException(hostKeyChanged ?: e)
             }
             try {
                 sshClient.auth(authority.username, authentication.toAuthMethod())

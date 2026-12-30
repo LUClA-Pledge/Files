@@ -54,6 +54,7 @@ import me.zhanghai.android.files.ui.AppScaffold
 import me.zhanghai.android.files.ui.queryDisplayName
 import me.zhanghai.android.files.util.copyText
 import me.zhanghai.android.files.util.extraPath
+import me.zhanghai.android.files.viewer.common.CellContentDialog
 import me.zhanghai.android.files.viewer.common.ViewerInput
 
 private const val PAGE_SIZE = 200
@@ -345,23 +346,7 @@ private fun DatabaseViewerScreen(path: Path?, uri: Uri?) {
     }
 
     inspectedCell?.let { cellText ->
-        AlertDialog(
-            onDismissRequest = { inspectedCell = null },
-            text = { Text(cellText) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        clipboardManager.copyText(cellText, context)
-                        inspectedCell = null
-                    }
-                ) { Text(stringResource(R.string.copy)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { inspectedCell = null }) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            }
-        )
+        CellContentDialog(text = cellText, onDismiss = { inspectedCell = null })
     }
 }
 

@@ -19,12 +19,13 @@ object CrashReporter {
     private const val MAX_REPORTS = 20
 
     private val SENSITIVE_HEADER_REGEX = Regex(
-        """(?i)\b(cookie|set-cookie|authorization|x-device-sign)\s*[:=]\s*[^\r\n;,]+"""
+        """(?i)\b(cookie|set-cookie|authorization|x-device-sign|x-amz-security-token)\s*[:=]\s*[^\r\n;,]+"""
     )
     private val SENSITIVE_PARAM_REGEX = Regex(
-        """(?i)\b(access_token|refresh_token|authorToken|token|password|secretAccessKey)\s*[:=]\s*["']?[^"'\s&,;\r\n]+"""
+        """(?i)\b(access_token|refresh_token|authorToken|token|password|passwd|pwd|secretAccessKey|secret|api_?key|sig|signature|auth|session|sid|credential|x-amz-signature|x-amz-credential)\s*[:=]\s*["']?[^"'\s&,;\r\n]+"""
     )
     private val BEARER_REGEX = Regex("""(?i)\bBearer\s+[A-Za-z0-9._\-+/=]+""")
+    private val URL_CREDENTIALS_REGEX = Regex("""([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+):([^/\s@]+)@""")
 
     @Volatile
     private var installed = false
@@ -108,6 +109,23 @@ object CrashReporter {
         return lines.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
     }
 
+    fun extractSummaryFromFile(file: File): String = runCatching {
+        file.bufferedReader(Charsets.UTF_8).use { reader ->
+            var firstNonBlank = ""
+            repeat(20) {
+                val line = reader.readLine() ?: return@use firstNonBlank
+                if (line.startsWith("Exception: ")) {
+                    val value = line.removePrefix("Exception: ").trim()
+                    if (value.isNotEmpty()) return@use value
+                }
+                if (firstNonBlank.isEmpty() && line.isNotBlank()) {
+                    firstNonBlank = line.trim()
+                }
+            }
+            firstNonBlank
+        }
+    }.getOrDefault(file.name).ifEmpty { file.name }
+
     private fun writeReport(
         context: Context,
         thread: Thread,
@@ -167,7 +185,8 @@ object CrashReporter {
         }
     }
 
-    private fun redactSecrets(text: String): String = text
+    internal fun redactSecrets(text: String): String = text
+        .replace(URL_CREDENTIALS_REGEX, "$1[REDACTED]:[REDACTED]@")
         .replace(BEARER_REGEX, "Bearer [REDACTED]")
         .replace(SENSITIVE_HEADER_REGEX) { "${it.groupValues[1]}=[REDACTED]" }
         .replace(SENSITIVE_PARAM_REGEX) { "${it.groupValues[1]}=[REDACTED]" }

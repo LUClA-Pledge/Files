@@ -48,10 +48,16 @@ internal object SevenZipArchiveReader {
                 throw IOException(e.message ?: "Failed to open archive", e)
             }
             val count = inArchive.numberOfItems
+            if (count > ArchiveReader.MAX_ARCHIVE_ENTRIES) {
+                throw IOException("Archive contains too many entries ($count > ${ArchiveReader.MAX_ARCHIVE_ENTRIES})")
+            }
+            var totalPathChars = 0L
             return buildList(count) {
                 for (index in 0 until count) {
                     val rawPath = inArchive.getStringProperty(index, PropID.PATH)?.trimStart('/')
                         ?.takeIf { it.isNotEmpty() } ?: continue
+                    totalPathChars += rawPath.length
+                    ArchiveReader.validateArchiveEntryLimits(size + 1, rawPath.length, totalPathChars)
                     val isFolder = (inArchive.getProperty(index, PropID.IS_FOLDER) as? Boolean) == true
                     val isEncrypted = (inArchive.getProperty(index, PropID.ENCRYPTED) as? Boolean) == true
                     val size = (inArchive.getProperty(index, PropID.SIZE) as? Number)?.toLong() ?: 0L
@@ -131,10 +137,17 @@ internal object SevenZipArchiveReader {
                 return null
             }
 
-            val extractCallback = SingleFileExtractCallback(tempFile, password)
+            val maxExtractBytes = computeSafeExtractLimit(extractDir)
+            val extractCallback = SingleFileExtractCallback(tempFile, password, maxExtractBytes)
             try {
                 inArchive.extract(intArrayOf(targetIndex), false, extractCallback)
             } catch (e: SevenZipException) {
+                if (extractCallback.sizeLimitExceeded) {
+                    throw IOException(
+                        "Archive entry exceeds safe extraction size limit ($maxExtractBytes bytes)",
+                        e
+                    )
+                }
                 if (extractCallback.passwordRequested || entry.isEncrypted || isLikelyPasswordException(e)) {
                     throw newPasswordException(file, passwords).apply { initCause(e) }
                 }
@@ -207,11 +220,22 @@ internal object SevenZipArchiveReader {
         }
         val cacheDir = File(application.cacheDir, "archive_stage").apply { mkdirs() }
         val tempFile = File(cacheDir, "${UUID.randomUUID()}.arc")
+        val maxStageBytes = computeSafeExtractLimit(cacheDir)
         var ok = false
         try {
             file.newInputStream().use { input ->
                 FileOutputStream(tempFile).use { output ->
-                    input.copyTo(output)
+                    val buffer = ByteArray(64 * 1024)
+                    var copied = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        copied += read
+                        if (copied > maxStageBytes) {
+                            throw IOException("Archive exceeds safe staging size limit ($maxStageBytes bytes)")
+                        }
+                        output.write(buffer, 0, read)
+                    }
                 }
             }
             val raf = java.io.RandomAccessFile(tempFile, "r")
@@ -244,24 +268,45 @@ internal object SevenZipArchiveReader {
         }
     }
 
+    private fun computeSafeExtractLimit(dir: File): Long {
+        val usable = runCatching { dir.usableSpace }.getOrDefault(0L)
+        if (usable <= 0L) return MAX_EXTRACT_BYTES
+        val availableBudget = (usable - DISK_HEADROOM_BYTES).coerceAtLeast(MIN_EXTRACT_BUDGET_BYTES)
+        return availableBudget.coerceAtMost(MAX_EXTRACT_BYTES)
+    }
+
+    private const val MAX_EXTRACT_BYTES = 4L * 1024 * 1024 * 1024
+    private const val MIN_EXTRACT_BUDGET_BYTES = 64L * 1024 * 1024
+    private const val DISK_HEADROOM_BYTES = 64L * 1024 * 1024
+
     private class SingleFileExtractCallback(
         private val outputFile: File,
-        private val password: String?
+        private val password: String?,
+        private val maxExtractBytes: Long
     ) : IArchiveExtractCallback, ICryptoGetTextPassword {
         var passwordRequested = false
+            private set
+        var sizeLimitExceeded = false
             private set
         var operationResult: ExtractOperationResult? = null
             private set
         private var outStream: FileOutputStream? = null
+        private var writtenBytes = 0L
 
         override fun getStream(index: Int, extractAskMode: ExtractAskMode): ISequentialOutStream? {
             if (extractAskMode != ExtractAskMode.EXTRACT) {
                 return null
             }
             closeOutStream()
+            writtenBytes = 0L
             val fos = FileOutputStream(outputFile)
             outStream = fos
             return ISequentialOutStream { data ->
+                writtenBytes += data.size
+                if (writtenBytes > maxExtractBytes) {
+                    sizeLimitExceeded = true
+                    throw SevenZipException("Extracted entry exceeds safe size limit")
+                }
                 fos.write(data)
                 data.size
             }

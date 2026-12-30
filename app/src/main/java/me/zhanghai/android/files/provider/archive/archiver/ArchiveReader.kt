@@ -88,6 +88,27 @@ object ArchiveReader {
         )
     }
 
+    internal const val MAX_ARCHIVE_ENTRIES = 250_000
+    internal const val MAX_ENTRY_PATH_LENGTH = 4_096
+    internal const val MAX_TOTAL_PATH_CHARS = 32 * 1024 * 1024L
+
+    @Throws(IOException::class)
+    internal fun validateArchiveEntryLimits(
+        entryCount: Int,
+        entryPathLength: Int,
+        totalPathChars: Long
+    ) {
+        if (entryCount > MAX_ARCHIVE_ENTRIES) {
+            throw IOException("Archive contains too many entries (limit: $MAX_ARCHIVE_ENTRIES)")
+        }
+        if (entryPathLength > MAX_ENTRY_PATH_LENGTH) {
+            throw IOException("Archive entry path is too long (limit: $MAX_ENTRY_PATH_LENGTH chars)")
+        }
+        if (totalPathChars > MAX_TOTAL_PATH_CHARS) {
+            throw IOException("Archive metadata size exceeds safe limit")
+        }
+    }
+
     @Throws(IOException::class)
     private fun readEntries(file: Path, passwords: List<String>): List<ReadArchive.Entry> {
         val charset = archiveFileNameCharset
@@ -95,8 +116,13 @@ object ArchiveReader {
             val (archive, closeable) = openArchive(file, passwords)
             closeable.use {
                 buildList {
+                    var totalPathChars = 0L
                     while (true) {
-                        this += archive.readEntry(charset) ?: break
+                        val entry = archive.readEntry(charset) ?: break
+                        val pathLen = entry.name.length
+                        totalPathChars += pathLen
+                        validateArchiveEntryLimits(size + 1, pathLen, totalPathChars)
+                        this += entry
                     }
                 }
             }

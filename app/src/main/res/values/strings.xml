@@ -621,6 +621,9 @@
     <string name="storage_edit_sftp_server_private_key_password_error_invalid">Invalid private key password</string>
     <string name="storage_edit_sftp_server_connect_and_add">Connect and add</string>
     <string name="storage_edit_sftp_server_add">Add</string>
+    <string name="storage_edit_sftp_server_trusted_host_key">Trusted host key</string>
+    <string name="storage_edit_sftp_server_reset_host_key">Reset</string>
+    <string name="storage_edit_sftp_server_host_key_reset_toast">Trusted host key cleared; the next connection will re-trust the server key</string>
     <string name="storage_add_lan_smb_server_title" translatable="false">@string/storage_edit_smb_server_title_add</string>
     <string name="storage_add_lan_smb_server_loading">Searching for SMB servers…</string>
     <string name="storage_add_lan_smb_server_add">Add manually</string>

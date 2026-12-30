@@ -9,16 +9,26 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringArrayResource
@@ -38,6 +48,7 @@ import me.zhanghai.android.files.provider.sftp.client.Authentication
 import me.zhanghai.android.files.provider.sftp.client.Authority
 import me.zhanghai.android.files.provider.sftp.client.PasswordAuthentication
 import me.zhanghai.android.files.provider.sftp.client.PublicKeyAuthentication
+import me.zhanghai.android.files.provider.sftp.client.SftpHostKeyStore
 import me.zhanghai.android.files.ui.FormDropdownField
 import me.zhanghai.android.files.ui.FormErrors
 import me.zhanghai.android.files.ui.FormPasswordField
@@ -292,6 +303,52 @@ private fun EditSftpServerScreen(server: SftpServer?, onFinish: () -> Unit) {
                     ),
                     onTextChange = clearPrivateKeyErrors
                 )
+            }
+        }
+        val currentHost = hostField.text.trim()
+        val currentPort = portField.text.trim().toIntOrNull() ?: Authority.DEFAULT_PORT
+        var trustedKeyRecord by remember(currentHost, currentPort) {
+            mutableStateOf(
+                if (currentHost.isNotEmpty()) {
+                    SftpHostKeyStore.default.getTrustedRecord(currentHost, currentPort)
+                } else {
+                    null
+                }
+            )
+        }
+        trustedKeyRecord?.let { record ->
+            OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.storage_edit_sftp_server_trusted_host_key),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = record,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            SftpHostKeyStore.default.clearHostKey(currentHost, currentPort)
+                            trustedKeyRecord = null
+                            context.showToast(
+                                R.string.storage_edit_sftp_server_host_key_reset_toast
+                            )
+                        }
+                    ) {
+                        Text(stringResource(R.string.storage_edit_sftp_server_reset_host_key))
+                    }
+                }
             }
         }
     }

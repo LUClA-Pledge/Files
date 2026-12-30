@@ -13,9 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -24,7 +22,6 @@ import androidx.compose.material3.SecondaryScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,12 +42,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.zhanghai.android.files.R
 import me.zhanghai.android.files.app.AppActivity
-import me.zhanghai.android.files.app.clipboardManager
 import me.zhanghai.android.files.ui.ActionButton
 import me.zhanghai.android.files.ui.AppScaffold
 import me.zhanghai.android.files.ui.queryDisplayName
-import me.zhanghai.android.files.util.copyText
 import me.zhanghai.android.files.util.extraPath
+import me.zhanghai.android.files.viewer.common.CellContentDialog
 import me.zhanghai.android.files.viewer.common.DocumentParseSupport
 import me.zhanghai.android.files.viewer.common.LegacyXlsReader
 import me.zhanghai.android.files.viewer.common.ParsedTableSheet
@@ -191,17 +187,22 @@ private fun TableViewerScreen(path: Path?, uri: Uri?, mimeType: String) {
                         )
                     } else {
                         val sheet = state.sheets[selectedSheetIndex.coerceIn(state.sheets.indices)]
-                        val filteredRows = remember(sheet, searchQuery) {
+                        val headerRow = sheet.rows.firstOrNull()
+                        val filteredDataRows: List<List<String>>? = remember(sheet, searchQuery) {
                             if (searchQuery.isBlank()) {
-                                sheet.rows
+                                null
                             } else {
-                                val header = sheet.rows.firstOrNull()
-                                val body = sheet.rows.drop(1).filter { row ->
-                                    row.any { it.contains(searchQuery, ignoreCase = true) }
+                                buildList {
+                                    for (i in 1 until sheet.rows.size) {
+                                        val row = sheet.rows[i]
+                                        if (row.any { cell -> cell.contains(searchQuery, ignoreCase = true) }) {
+                                            add(row)
+                                        }
+                                    }
                                 }
-                                if (header != null) listOf(header) + body else body
                             }
                         }
+                        val dataRowCount = filteredDataRows?.size ?: (sheet.rows.size - 1).coerceAtLeast(0)
                         val horizontalScroll = rememberScrollState()
                         val borderColor = MaterialTheme.colorScheme.outlineVariant
 
@@ -232,7 +233,6 @@ private fun TableViewerScreen(path: Path?, uri: Uri?, mimeType: String) {
                                 }
                             }
                             // Frozen header row
-                            val headerRow = filteredRows.firstOrNull()
                             if (headerRow != null) {
                                 Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
                                     Row(modifier = Modifier.horizontalScroll(horizontalScroll)) {
@@ -257,9 +257,10 @@ private fun TableViewerScreen(path: Path?, uri: Uri?, mimeType: String) {
                                 }
                                 HorizontalDivider()
                             }
-                            // Data rows
+                            // Data rows (index-offset access avoids copying the entire table via drop(1))
                             LazyColumn(modifier = Modifier.weight(1f)) {
-                                itemsIndexed(filteredRows.drop(1)) { rowIndex, row ->
+                                items(dataRowCount) { rowIndex ->
+                                    val row = filteredDataRows?.get(rowIndex) ?: sheet.rows[rowIndex + 1]
                                     val rowBg = if (rowIndex % 2 == 1) {
                                         MaterialTheme.colorScheme.surfaceContainerLowest
                                     } else {
@@ -298,23 +299,7 @@ private fun TableViewerScreen(path: Path?, uri: Uri?, mimeType: String) {
     }
 
     inspectedCell?.let { cellText ->
-        AlertDialog(
-            onDismissRequest = { inspectedCell = null },
-            text = { Text(cellText) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        clipboardManager.copyText(cellText, context)
-                        inspectedCell = null
-                    }
-                ) { Text(stringResource(R.string.copy)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { inspectedCell = null }) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            }
-        )
+        CellContentDialog(text = cellText, onDismiss = { inspectedCell = null })
     }
 }
 

@@ -54,6 +54,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import java8.nio.file.Files
+import java8.nio.file.LinkOption
 import java8.nio.file.Path
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -153,11 +154,14 @@ private fun WebViewerScreen(path: Path?, uri: Uri?, mimeType: String) {
     }
     val isReadingDoc = mode.isReadingDoc
 
-    // HTML pages (including WebGL/Three.js, interactive charts and single-file apps) commonly rely
-    // on JS modules and external CDNs, so enable both by default for HTML while keeping reading docs
-    // (Markdown / EML / MHTML / IPYNB) strictly script-free and offline by default.
-    var enableJs by rememberSaveable(isReadingDoc) { mutableStateOf(!isReadingDoc) }
-    var allowNetwork by rememberSaveable(isReadingDoc) { mutableStateOf(!isReadingDoc) }
+    // Keep network access OFF by default so untrusted HTML cannot exfiltrate sibling files
+    // over the network. Local HTML keeps JS enabled for offline interactive pages, whereas
+    // external content:// HTML starts with both JS and network disabled until explicitly allowed.
+    val isLocalFile = path != null
+    var enableJs by rememberSaveable(isReadingDoc, isLocalFile) {
+        mutableStateOf(!isReadingDoc && isLocalFile)
+    }
+    var allowNetwork by rememberSaveable(isReadingDoc, isLocalFile) { mutableStateOf(false) }
     var isFullscreen by rememberSaveable(isReadingDoc) {
         mutableStateOf(!isReadingDoc && Settings.HTML_VIEWER_FULLSCREEN.value)
     }
@@ -517,6 +521,35 @@ private fun WebViewerScreen(path: Path?, uri: Uri?, mimeType: String) {
 private const val LOCAL_HOST = "local.vfiles"
 private const val LOCAL_BASE_URL = "https://$LOCAL_HOST/"
 
+internal fun resolveSafeSiblingPath(baseDir: Path, rawPath: String?): Path? {
+    val cleanPath = rawPath?.trimStart('/').orEmpty()
+    if (cleanPath.isEmpty() || cleanPath.contains('\\') || cleanPath.any { it.code < 0x20 }) {
+        return null
+    }
+    val segments = cleanPath.split('/').filter { it.isNotEmpty() }
+    if (segments.isEmpty() || segments.any { it == "." || it == ".." }) {
+        return null
+    }
+    return runCatching {
+        var candidate = baseDir
+        for (segment in segments) {
+            candidate = candidate.resolve(segment)
+            if (Files.isSymbolicLink(candidate)) {
+                return null
+            }
+        }
+        if (!Files.isRegularFile(candidate, LinkOption.NOFOLLOW_LINKS)) {
+            return null
+        }
+        val realBase = runCatching { baseDir.toRealPath() }.getOrNull()
+        val realCandidate = runCatching { candidate.toRealPath() }.getOrNull()
+        if (realBase != null && realCandidate != null && !realCandidate.startsWith(realBase)) {
+            return null
+        }
+        candidate
+    }.getOrNull()
+}
+
 private class LocalAwareWebViewClient(
     private val context: Context,
     private val parentDir: Path?
@@ -568,17 +601,10 @@ private class LocalAwareWebViewClient(
 
     private fun resolveSiblingAsset(rawPath: String?): WebResourceResponse? {
         val baseDir = parentDir ?: return null
-        val cleanPath = rawPath?.trimStart('/').orEmpty()
-        if (cleanPath.isEmpty()) return null
-        val segments = cleanPath.split('/').filter { it.isNotEmpty() }
-        if (segments.isEmpty() || segments.any { it == "." || it == ".." }) return null
+        val candidate = resolveSafeSiblingPath(baseDir, rawPath) ?: return null
+        val fileName = candidate.fileName?.toString() ?: return null
         return runCatching {
-            var candidate = baseDir
-            for (segment in segments) {
-                candidate = candidate.resolve(segment)
-            }
-            if (!Files.isRegularFile(candidate)) return null
-            val mimeType = guessWebMimeType(segments.last()) ?: return null
+            val mimeType = guessWebMimeType(fileName) ?: return null
             val encoding = if (mimeType.startsWith("text/") || mimeType == "application/javascript" ||
                 mimeType == "application/json" || mimeType == "image/svg+xml"
             ) "UTF-8" else null
@@ -588,7 +614,7 @@ private class LocalAwareWebViewClient(
                 200,
                 "OK",
                 emptyMap(),
-                candidate.newInputStream()
+                candidate.newInputStream(LinkOption.NOFOLLOW_LINKS)
             )
         }.getOrNull()
     }

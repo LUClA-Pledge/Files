@@ -182,10 +182,29 @@ class FileListViewModel : ViewModel() {
         if (tabId == _activeTabIdFlow.value) return
         val target = _tabsFlow.value.firstOrNull { it.id == tabId } ?: return
         saveActiveDirectoryScroll(currentScrollIndex, currentScrollOffset)
+        activateTab(target)
+    }
+
+    fun closeTab(tabId: Long, currentScrollIndex: Int, currentScrollOffset: Int) {
+        val currentList = _tabsFlow.value
+        if (currentList.size <= 1) return
+        val index = currentList.indexOfFirst { it.id == tabId }
+        if (index < 0) return
+        val isClosingActive = tabId == _activeTabIdFlow.value
+        val remaining = currentList.toMutableList().apply { removeAt(index) }
+        _tabsFlow.value = remaining
+        if (isClosingActive) {
+            activateTab(remaining[(index - 1).coerceAtLeast(0)])
+        } else {
+            saveActiveDirectoryScroll(currentScrollIndex, currentScrollOffset)
+        }
+    }
+
+    private fun activateTab(tab: FileListTab) {
         cancelPendingRemoteNavigation()
         clearSelectedFiles()
-        _activeTabIdFlow.value = tabId
-        when (val content = target.content) {
+        _activeTabIdFlow.value = tab.id
+        when (val content = tab.content) {
             is FileListTabContent.Category -> {
                 _activeCategoryFlow.value = content.category
             }
@@ -208,48 +227,6 @@ class FileListViewModel : ViewModel() {
                     syncTabContent = false
                 )
             }
-        }
-    }
-
-    fun closeTab(tabId: Long, currentScrollIndex: Int, currentScrollOffset: Int) {
-        val currentList = _tabsFlow.value
-        if (currentList.size <= 1) return
-        val index = currentList.indexOfFirst { it.id == tabId }
-        if (index < 0) return
-        val isClosingActive = tabId == _activeTabIdFlow.value
-        val remaining = currentList.toMutableList().apply { removeAt(index) }
-        _tabsFlow.value = remaining
-        if (isClosingActive) {
-            val fallback = remaining[(index - 1).coerceAtLeast(0)]
-            cancelPendingRemoteNavigation()
-            clearSelectedFiles()
-            _activeTabIdFlow.value = fallback.id
-            when (val content = fallback.content) {
-                is FileListTabContent.Category -> {
-                    _activeCategoryFlow.value = content.category
-                }
-                is FileListTabContent.Directory -> {
-                    _activeCategoryFlow.value = null
-                    val restoredTrail = content.trail.withPendingState(
-                        FileListScrollState(content.scrollIndex, content.scrollOffset)
-                    )
-                    val cachedItems = if (restoredTrail.currentPath.isRemotePath &&
-                        Settings.REMOTE_DIRECTORY_CACHE_ENABLED.value
-                    ) {
-                        RemoteDirectoryCache.get(restoredTrail.currentPath)
-                    } else {
-                        null
-                    }
-                    commitTrail(
-                        trailData = restoredTrail,
-                        cachedItems = cachedItems,
-                        openInNewTab = false,
-                        syncTabContent = false
-                    )
-                }
-            }
-        } else {
-            saveActiveDirectoryScroll(currentScrollIndex, currentScrollOffset)
         }
     }
 

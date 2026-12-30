@@ -663,7 +663,6 @@ private fun CategoryFileRow(
     onDelete: () -> Unit
 ) {
     val context = LocalContext.current
-    var menuExpanded by remember { mutableStateOf(false) }
     val sizeText = remember(item.size, context) { item.size.asFileSize().formatHumanReadable(context) }
     val dateText = remember(item.lastModifiedMillis) { dateFormat.format(Date(item.lastModifiedMillis)) }
 
@@ -701,45 +700,14 @@ private fun CategoryFileRow(
                 color = MaterialTheme.colorScheme.primary
             )
         }
-        Box {
-            IconButton(onClick = { menuExpanded = true }) {
-                Icon(
-                    painter = painterResource(R.drawable.more_vertical_icon_white_24dp),
-                    contentDescription = stringResource(R.string.more_options)
-                )
-            }
-            RoundedDropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false }
-            ) {
-                MenuItem(null, stringResource(R.string.category_locate_folder)) {
-                    menuExpanded = false
-                    onLocate()
-                }
-                MenuItem(null, stringResource(R.string.file_item_action_open_with)) {
-                    menuExpanded = false
-                    onOpenWith()
-                }
-                MenuDivider()
-                MenuItem(null, stringResource(R.string.file_transfer_copy_to_title)) {
-                    menuExpanded = false
-                    onCopyToStorage()
-                }
-                MenuItem(null, stringResource(R.string.file_transfer_move_to_title)) {
-                    menuExpanded = false
-                    onMoveToStorage()
-                }
-                MenuItem(null, stringResource(R.string.share)) {
-                    menuExpanded = false
-                    onShare()
-                }
-                MenuDivider()
-                MenuItem(null, stringResource(R.string.delete)) {
-                    menuExpanded = false
-                    onDelete()
-                }
-            }
-        }
+        CategoryFileMenu(
+            onLocate = onLocate,
+            onOpenWith = onOpenWith,
+            onCopyToStorage = onCopyToStorage,
+            onMoveToStorage = onMoveToStorage,
+            onShare = onShare,
+            onDelete = onDelete
+        )
     }
 }
 
@@ -755,7 +723,6 @@ private fun CategoryFileGridCard(
     onDelete: () -> Unit
 ) {
     val context = LocalContext.current
-    var menuExpanded by remember { mutableStateOf(false) }
     val sizeText = remember(item.size, context) { item.size.asFileSize().formatHumanReadable(context) }
 
     Surface(
@@ -793,49 +760,71 @@ private fun CategoryFileGridCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.more_vertical_icon_white_24dp),
-                            contentDescription = stringResource(R.string.more_options),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    RoundedDropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false }
-                    ) {
-                        MenuItem(null, stringResource(R.string.category_locate_folder)) {
-                            menuExpanded = false
-                            onLocate()
-                        }
-                        MenuItem(null, stringResource(R.string.file_item_action_open_with)) {
-                            menuExpanded = false
-                            onOpenWith()
-                        }
-                        MenuDivider()
-                        MenuItem(null, stringResource(R.string.file_transfer_copy_to_title)) {
-                            menuExpanded = false
-                            onCopyToStorage()
-                        }
-                        MenuItem(null, stringResource(R.string.file_transfer_move_to_title)) {
-                            menuExpanded = false
-                            onMoveToStorage()
-                        }
-                        MenuItem(null, stringResource(R.string.share)) {
-                            menuExpanded = false
-                            onShare()
-                        }
-                        MenuDivider()
-                        MenuItem(null, stringResource(R.string.delete)) {
-                            menuExpanded = false
-                            onDelete()
-                        }
-                    }
-                }
+                CategoryFileMenu(
+                    onLocate = onLocate,
+                    onOpenWith = onOpenWith,
+                    onCopyToStorage = onCopyToStorage,
+                    onMoveToStorage = onMoveToStorage,
+                    onShare = onShare,
+                    onDelete = onDelete,
+                    compact = true
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryFileMenu(
+    onLocate: () -> Unit,
+    onOpenWith: () -> Unit,
+    onCopyToStorage: () -> Unit,
+    onMoveToStorage: () -> Unit,
+    onShare: () -> Unit,
+    onDelete: () -> Unit,
+    compact: Boolean = false
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(
+            onClick = { menuExpanded = true },
+            modifier = if (compact) Modifier.size(28.dp) else Modifier
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.more_vertical_icon_white_24dp),
+                contentDescription = stringResource(R.string.more_options),
+                modifier = if (compact) Modifier.size(18.dp) else Modifier
+            )
+        }
+        RoundedDropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false }
+        ) {
+            MenuItem(null, stringResource(R.string.category_locate_folder)) {
+                menuExpanded = false
+                onLocate()
+            }
+            MenuItem(null, stringResource(R.string.file_item_action_open_with)) {
+                menuExpanded = false
+                onOpenWith()
+            }
+            MenuDivider()
+            MenuItem(null, stringResource(R.string.file_transfer_copy_to_title)) {
+                menuExpanded = false
+                onCopyToStorage()
+            }
+            MenuItem(null, stringResource(R.string.file_transfer_move_to_title)) {
+                menuExpanded = false
+                onMoveToStorage()
+            }
+            MenuItem(null, stringResource(R.string.share)) {
+                menuExpanded = false
+                onShare()
+            }
+            MenuDivider()
+            MenuItem(null, stringResource(R.string.delete)) {
+                menuExpanded = false
+                onDelete()
             }
         }
     }
