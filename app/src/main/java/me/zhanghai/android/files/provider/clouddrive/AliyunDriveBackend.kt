@@ -721,7 +721,7 @@ internal class AliyunDriveBackend(
         private const val WEB_REFERER = "https://www.alipan.com/"
         private const val WEB_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        private const val CANARY = "client=web,app=adrive,version=v4.9.0"
+        private const val CANARY = "client=Android,app=adrive,version=v4.1.0"
         private const val DEFAULT_DEVICE_ID = "0123456789abcdef0123456789abcdef"
 
         private const val AUTH_REFRESH_URL = "https://auth.alipan.com/v2/account/token"

@@ -10,7 +10,6 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.asRequestBody
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -238,65 +237,88 @@ internal class LanzouBackend(
         val shareJson = postDoupload(credentials, mapOf("task" to "22", "file_id" to rawId))
         val info = shareJson.optJSONObject("info")
             ?: throw IOException("Lanzou share info missing")
-        val domain = info.optString("is_newd").ifBlank { "https://www.lanzoui.com" }.trimEnd('/')
+        val domainRaw = info.optString("is_newd").trim()
+        val domainBase = when {
+            domainRaw.isBlank() -> "https://pan.lanzoui.com"
+            domainRaw.contains("://") -> domainRaw
+            else -> "https://$domainRaw"
+        }.trimEnd('/')
         val shareId = info.optString("f_id").takeIf { it.isNotBlank() }
             ?: throw IOException("Lanzou share f_id missing")
         val sharePwd = info.optString("pwd")
-        val shareUrl = "$domain/$shareId"
+        val shareUrl = if (shareId.contains("://")) shareId else "$domainBase/${shareId.trimStart('/')}"
 
-        val shareHtml = getPage(shareUrl, WEB_BASE)
+        val (finalShareUrl, shareHtml) = getPageWithUrl(shareUrl, WEB_BASE)
+        val effectiveOrigin = runCatching {
+            val u = URI(finalShareUrl)
+            "${u.scheme}://${u.host}"
+        }.getOrDefault(domainBase)
         val iframeSrc = Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-            .find(shareHtml)?.groupValues?.get(1)
+            .find(shareHtml)?.groupValues?.get(1)?.let { absolutizeUrl(effectiveOrigin, it) }
         val (ajaxReferer, ajaxPageHtml) = if (!iframeSrc.isNullOrBlank()) {
-            val fullIframe = if (iframeSrc.startsWith("http")) iframeSrc else "$domain/${iframeSrc.trimStart('/')}"
-            fullIframe to getPage(fullIframe, shareUrl)
+            val iframeHost = hostOf(iframeSrc)
+            val shareHost = hostOf(finalShareUrl)
+            if (iframeHost.isNotBlank() && !iframeHost.equals(shareHost, ignoreCase = true)) {
+                throw IOException("Lanzou download iframe host mismatch: $iframeHost")
+            }
+            val (finalIframeUrl, iframeHtml) = getPageWithUrl(iframeSrc, finalShareUrl)
+            finalIframeUrl to iframeHtml
         } else {
-            shareUrl to shareHtml
+            finalShareUrl to shareHtml
         }
 
         val cleanedHtml = stripHtmlComments(ajaxPageHtml)
-        val ajaxUrl = resolveAjaxUrl(cleanedHtml, domain, shareId, sharePwd.isNotBlank())
+        val fileId = Regex("""(?:ajaxm|ajaxfile)\.php\?file=(\d+)""").find(cleanedHtml)?.groupValues?.get(1)
+            ?: Regex("""file=(\d+)""").find(cleanedHtml)?.groupValues?.get(1)
+            ?: shareId
+        val passwordRequired = shareHtml.contains("请输入密码") ||
+            shareHtml.contains("id=\"pwbox\"") ||
+            shareHtml.contains("input_password") ||
+            ajaxPageHtml.contains("function down_p(")
+        val withPwd = passwordRequired && sharePwd.isNotBlank()
+        val ajaxUrl = resolveAjaxUrl(cleanedHtml, effectiveOrigin, fileId, withPwd)
 
-        val vars = extractJsVars(cleanedHtml)
-        val action = extractFieldValue(cleanedHtml, "action", vars).ifBlank { "downprocess" }
-        val sign = extractFieldValue(cleanedHtml, "sign", vars)
-            .ifBlank { extractFieldValue(cleanedHtml, "signs", vars) }
-        val websign = extractFieldValue(cleanedHtml, "websign", vars)
-        val websignkey = extractFieldValue(cleanedHtml, "websignkey", vars)
-        val ves = extractFieldValue(cleanedHtml, "ves", vars).ifBlank { "1" }
-        val kd = extractFieldValue(cleanedHtml, "kd", vars).ifBlank { "0" }
-
-        val form = FormBody.Builder()
-            .add("action", action)
-            .add("sign", sign)
-            .apply {
-                if (sharePwd.isNotBlank()) add("p", sharePwd)
-                if (websign.isNotBlank()) add("websign", websign)
-                if (websignkey.isNotBlank()) add("websignkey", websignkey)
-                add("ves", ves)
-                add("kd", kd)
-            }
-            .build()
-        val ajaxReq = Request.Builder()
-            .url(ajaxUrl)
-            .header("User-Agent", WEB_UA)
-            .header("Referer", ajaxReferer)
-            .header("Origin", domain)
-            .header("X-Requested-With", "XMLHttpRequest")
-            .post(form)
-            .build()
-        val ajaxJson = httpClient.newCall(ajaxReq).execute().use { resp ->
-            val text = resp.body.string()
-            if (text.isBlank()) throw IOException("Lanzou ajaxm empty response")
-            JSONObject(text)
+        val downData = dataObjects(cleanedHtml).lastOrNull {
+            it["action"] == "downprocess" && !it["sign"].isNullOrBlank()
         }
+        val sign = downData?.get("sign")
+            ?: jsVar(cleanedHtml, "wp_sign")
+            ?: jsVar(cleanedHtml, "sign")
+            ?: inputValue(cleanedHtml, "sign")
+            ?: throw IOException("Lanzou download sign missing")
+
+        val formBuilder = FormBody.Builder()
+            .add("action", "downprocess")
+            .add("sign", sign)
+        if (withPwd) {
+            formBuilder.add("p", sharePwd)
+            formBuilder.add("kd", "1")
+        } else {
+            val ajaxData = jsVar(cleanedHtml, "ajaxdata") ?: downData?.get("signs") ?: ""
+            val key = downData?.get("websignkey")?.takeIf { it.isNotBlank() }
+                ?: ajaxData.ifBlank { jsVar(cleanedHtml, "websignkey") ?: inputValue(cleanedHtml, "websignkey") ?: "" }
+            if (ajaxData.isNotBlank()) formBuilder.add("signs", ajaxData)
+            if (key.isNotBlank()) formBuilder.add("websignkey", key)
+            val websign = downData?.get("websign") ?: jsVar(cleanedHtml, "websign") ?: ""
+            if (websign.isNotBlank()) formBuilder.add("websign", websign)
+            formBuilder.add("kd", "1")
+            formBuilder.add("ves", "1")
+        }
+        val ajaxJson = postAjaxForm(ajaxUrl, formBuilder.build(), ajaxReferer, effectiveOrigin)
         if (ajaxJson.optInt("zt") != 1) {
             throw IOException(ajaxJson.optString("inf").ifBlank { "Lanzou download resolve failed" })
         }
         val dom = ajaxJson.optString("dom").trimEnd('/')
         val partUrl = ajaxJson.optString("url").trimStart('/')
-        val intermediateUrl = if (partUrl.startsWith("http")) partUrl else "$dom/file/$partUrl"
-        val (directUrl, downloadCookie) = resolveDirectDownloadUrl(intermediateUrl, ajaxReferer)
+        val domOrigin = runCatching { URI(dom) }.getOrNull()
+        val intermediateUrl = if (partUrl.startsWith("http")) {
+            partUrl
+        } else if (domOrigin != null) {
+            "${domOrigin.scheme}://${domOrigin.host}/file/$partUrl"
+        } else {
+            "$dom/file/$partUrl"
+        }
+        val (directUrl, downloadCookie) = resolveDirectDownloadUrl(intermediateUrl, effectiveOrigin)
 
         val headers = LinkedHashMap<String, String>().apply {
             put("User-Agent", WEB_UA)
@@ -486,7 +508,7 @@ internal class LanzouBackend(
         return map.entries.joinToString("; ") { "${it.key}=${it.value}" }
     }
 
-    private fun getPage(url: String, referer: String): String {
+    private fun getPageWithUrl(url: String, referer: String): Pair<String, String> {
         repeat(2) {
             val host = hostOf(url)
             val cookie = mergedCookie(url, null)
@@ -499,16 +521,37 @@ internal class LanzouBackend(
                 .get()
                 .build()
             httpClient.newCall(req).execute().use { resp ->
+                val finalUrl = resp.request.url.toString()
                 val body = resp.body.string()
                 val challenge = lanzouChallengeCookie(body)
                 if (challenge != null) {
-                    setHostCookie(host, "acw_sc__v2", challenge)
+                    setHostCookie(hostOf(finalUrl).ifBlank { host }, "acw_sc__v2", challenge)
                     return@use
                 }
-                return body
+                return finalUrl to body
             }
         }
-        return ""
+        return url to ""
+    }
+
+    private fun postAjaxForm(url: String, form: FormBody, referer: String, origin: String): JSONObject {
+        val cookie = mergedCookie(url, null)
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", WEB_UA)
+            .header("Referer", referer)
+            .header("Origin", origin)
+            .header("X-Requested-With", "XMLHttpRequest")
+            .apply { if (cookie.isNotBlank()) header("Cookie", cookie) }
+            .post(form)
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            val text = resp.body.string()
+            if (text.isBlank()) throw IOException("Lanzou ajaxm empty response")
+            return runCatching { JSONObject(text) }.getOrElse {
+                throw IOException("Lanzou ajaxm returned non-JSON response")
+            }
+        }
     }
 
     private fun resolveAjaxUrl(html: String, origin: String, fileId: String, withPwd: Boolean): String {
@@ -518,20 +561,22 @@ internal class LanzouBackend(
         val candidate = fromScript?.takeIf { it.isNotBlank() }?.let { absolutizeUrl(origin, it) }
             ?: Regex("""['"]?url['"]?\s*:\s*['"]([^'"]*ajax(?:m|file)\.php[^'"]*)['"]""")
                 .find(html)?.groupValues?.get(1)?.let { absolutizeUrl(origin, it) }
-            ?: extractJsVars(html)["domain1"]?.takeIf { it.contains("/ajax") }
-            ?: extractJsVars(html)["domain2"]?.takeIf { it.contains("/ajax") }
+            ?: jsVar(html, "domain1")?.takeIf { it.contains("/ajax") }
+            ?: jsVar(html, "domain2")?.takeIf { it.contains("/ajax") }
             ?: Regex("""https?://[^'"\s]+/(?:ajaxm|ajaxfile)\.php\?file=\d+""").find(html)?.value
         if (!candidate.isNullOrBlank()) return candidate
         return if (withPwd) "$origin/ajaxfile.php?file=$fileId" else "$origin/ajaxm.php?file=$fileId"
     }
 
-    private fun absolutizeUrl(origin: String, target: String): String {
+    private fun absolutizeUrl(base: String, target: String): String {
         if (target.startsWith("http://") || target.startsWith("https://")) return target
-        val cleanOrigin = origin.trimEnd('/')
-        return if (target.startsWith("./")) {
-            "$cleanOrigin/${target.removePrefix("./")}"
-        } else {
-            "$cleanOrigin/${target.trimStart('/')}"
+        val uri = runCatching { URI(base) }.getOrNull() ?: return target
+        val root = "${uri.scheme}://${uri.host}"
+        return when {
+            target.startsWith("//") -> "${uri.scheme}:$target"
+            target.startsWith("/") -> root + target
+            target.startsWith("?") -> root + uri.path.orEmpty() + target
+            else -> runCatching { URI("$root/").resolve(target).toString() }.getOrDefault("$root/$target")
         }
     }
 
@@ -541,6 +586,7 @@ internal class LanzouBackend(
             .followSslRedirects(false)
             .build()
         setHostCookie(hostOf(jumpUrl), "down_ip", "1")
+        val confirmedHosts = HashSet<String>()
         val challenges = HashSet<String>()
         val visited = HashSet<String>()
         var currentUrl = jumpUrl
@@ -555,7 +601,7 @@ internal class LanzouBackend(
                 .header("Accept-Language", "zh-CN,zh;q=0.9")
                 .header("Referer", referer)
                 .apply { if (cookie.isNotBlank()) header("Cookie", cookie) }
-                .get()
+                .head()
                 .build()
             noRedirectClient.newCall(req).execute().use { resp ->
                 when (resp.code) {
@@ -566,12 +612,19 @@ internal class LanzouBackend(
                     200, 206 -> {
                         val contentType = resp.header("Content-Type").orEmpty()
                         if (contentType.contains("text/html", ignoreCase = true)) {
-                            val body = resp.body.string()
+                            val (_, body) = getPageWithUrl(currentUrl, referer)
                             val challenge = lanzouChallengeCookie(body)
                             if (challenge != null && challenges.add(host)) {
                                 setHostCookie(host, "acw_sc__v2", challenge)
                                 visited.remove(currentUrl)
                                 return@use
+                            }
+                            if (body.contains("验证并下载") && confirmedHosts.add(host)) {
+                                val verified = submitVerify(currentUrl, body)
+                                if (verified != null) {
+                                    currentUrl = absolutizeUrl(currentUrl, verified)
+                                    return@use
+                                }
                             }
                         }
                         return currentUrl to mergedCookie(currentUrl, null)
@@ -581,6 +634,36 @@ internal class LanzouBackend(
             }
         }
         return currentUrl to mergedCookie(currentUrl, null)
+    }
+
+    private fun submitVerify(nodeUrl: String, html: String): String? {
+        val uri = runCatching { URI(nodeUrl) }.getOrNull() ?: return null
+        val dataMatch = Regex("""data\s*:\s*\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}""", RegexOption.DOT_MATCHES_ALL)
+            .findAll(html)
+            .map { it.groupValues[1] }
+            .firstOrNull { it.contains("'file'") || it.contains("\"file\"") }
+        val file = dataMatch?.let { Regex("""['"]?file['"]?\s*:\s*['"]([^'"]+)['"]""").find(it)?.groupValues?.get(1) }
+            ?: Regex("""name=["']file["'][^>]*value=["']([^"']+)["']""").find(html)?.groupValues?.get(1)
+            ?: return null
+        val sign = dataMatch?.let { Regex("""['"]?sign['"]?\s*:\s*['"]([^'"]+)['"]""").find(it)?.groupValues?.get(1) }
+            ?: jsVar(html, "sign")
+            ?: inputValue(html, "sign")
+            ?: return null
+        Thread.sleep(2000L)
+        val ajaxUrl = runCatching { uri.resolve("ajax.php").toString() }
+            .getOrDefault("${uri.scheme}://${uri.host}/ajax.php")
+        val form = FormBody.Builder()
+            .add("file", file)
+            .add("el", "2")
+            .add("sign", sign)
+            .build()
+        val json = runCatching {
+            postAjaxForm(ajaxUrl, form, nodeUrl, "${uri.scheme}://${uri.host}")
+        }.getOrNull() ?: return null
+        val zt = json.optInt("zt", 0)
+        val url = json.optString("url")
+        if (zt != 1 || url.isBlank() || url == "?SignError") return null
+        return url
     }
 
     private fun hostOf(url: String): String =
@@ -610,25 +693,40 @@ internal class LanzouBackend(
 
     private fun stripHtmlComments(html: String): String =
         html.replace(Regex("""<!--[\s\S]*?-->"""), "")
-            .replace(Regex("""//[^\n]*"""), "")
+            .replace(Regex("""(?m)^\s*//[^\n]*"""), "")
 
-    private fun extractJsVars(html: String): Map<String, String> {
-        val map = HashMap<String, String>()
-        val varRegex = Regex("""(?:var|let|const)\s+([a-zA-Z0-9_]+)\s*=\s*['"]([^'"]*)['"]""")
-        for (m in varRegex.findAll(html)) {
-            map[m.groupValues[1]] = m.groupValues[2]
+    private fun jsVar(html: String, name: String): String? =
+        Regex("""(?:(?:var|let|const)\s+)?(?<![A-Za-z0-9_${'$'}])$name\s*=\s*['"]([^'"]*)['"]""")
+            .findAll(html)
+            .map { it.groupValues[1] }
+            .lastOrNull { it.isNotEmpty() }
+
+    private fun dataObjects(html: String): List<Map<String, String>> =
+        Regex("""\bdata\s*:\s*\{([^{}]*)\}""", RegexOption.DOT_MATCHES_ALL)
+            .findAll(html)
+            .map { jsProperties(it.groupValues[1], html) }
+            .toList()
+
+    private fun jsProperties(source: String, page: String): Map<String, String> {
+        val result = LinkedHashMap<String, String>()
+        Regex(
+            """(?:['"]([A-Za-z_][\w]*)['"]|([A-Za-z_][\w]*))\s*:\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[A-Za-z_][\w]*|\d+)"""
+        ).findAll(source).forEach { match ->
+            val key = match.groupValues[1].ifBlank { match.groupValues[2] }
+            val raw = match.groupValues[3]
+            val value = when {
+                raw.startsWith("'") || raw.startsWith("\"") -> raw.substring(1, raw.length - 1)
+                raw.all { it.isDigit() } -> raw
+                else -> jsVar(page, raw) ?: return@forEach
+            }
+            result[key] = value
         }
-        return map
+        return result
     }
 
-    private fun extractFieldValue(html: String, key: String, vars: Map<String, String>): String {
-        val literal = Regex("""['"]?$key['"]?\s*:\s*['"]([^'"]*)['"]""")
-            .find(html)?.groupValues?.get(1)
-        if (!literal.isNullOrBlank()) return literal
-        val varName = Regex("""['"]?$key['"]?\s*:\s*([a-zA-Z0-9_]+)""")
-            .find(html)?.groupValues?.get(1)
-        return if (varName != null) vars[varName].orEmpty() else ""
-    }
+    private fun inputValue(html: String, name: String): String? =
+        Regex("""<input[^>]*name=["']$name["'][^>]*value=["']([^"']*)["']""").find(html)?.groupValues?.get(1)
+            ?: Regex("""<input[^>]*value=["']([^"']*)["'][^>]*name=["']$name["']""").find(html)?.groupValues?.get(1)
 
     private fun parseHumanSize(raw: String): Long {
         val s = raw.trim().uppercase(Locale.US)
