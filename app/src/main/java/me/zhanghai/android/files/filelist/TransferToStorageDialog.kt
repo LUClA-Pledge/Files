@@ -77,6 +77,7 @@ import me.zhanghai.android.files.util.isMounted
 import me.zhanghai.android.files.util.supportsExternalStorageManager
 
 private data class StorageTargetRoot(
+    val key: String,
     val title: String,
     val subtitle: String,
     val iconRes: Int,
@@ -179,7 +180,7 @@ fun TransferToStorageDialog(
                 when {
                     activeDir == null -> {
                         LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                            items(roots, key = { "${it.title}:${it.path}" }) { root ->
+                            items(roots, key = { it.key }) { root ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -495,6 +496,9 @@ private fun CreateTargetFolderDialog(
     )
 }
 
+private fun Path.toTargetRootKey(): String =
+    runCatching { toUri().toString() }.getOrElse { "${fileSystem}:$this" }
+
 private fun buildTargetRoots(
     context: Context,
     storages: List<me.zhanghai.android.files.storage.Storage>,
@@ -506,8 +510,10 @@ private fun buildTargetRoots(
     for (storage in storages) {
         if (!storage.isVisible) continue
         val path = storage.path ?: continue
-        if (seen.add(path.toString())) {
+        val key = path.toTargetRootKey()
+        if (seen.add(key)) {
             result += StorageTargetRoot(
+                key = key,
                 title = storage.getName(context),
                 subtitle = path.toUserFriendlyString(),
                 iconRes = storage.iconRes,
@@ -517,8 +523,10 @@ private fun buildTargetRoots(
     }
     for (volume in volumes) {
         val path = Paths.get(volume.pathCompat)
-        if (seen.add(path.toString())) {
+        val key = path.toTargetRootKey()
+        if (seen.add(key)) {
             result += StorageTargetRoot(
+                key = key,
                 title = volume.getDescriptionCompat(context),
                 subtitle = path.toUserFriendlyString(),
                 iconRes = R.drawable.sd_card_icon_white_24dp,
@@ -527,8 +535,10 @@ private fun buildTargetRoots(
         }
     }
     for (bookmark in bookmarks) {
-        if (seen.add(bookmark.path.toString())) {
+        val key = bookmark.path.toTargetRootKey()
+        if (seen.add(key)) {
             result += StorageTargetRoot(
+                key = key,
                 title = bookmark.name,
                 subtitle = bookmark.path.toUserFriendlyString(),
                 iconRes = R.drawable.bookmark_icon_control_normal_24dp,
