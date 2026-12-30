@@ -314,10 +314,12 @@ internal class LanzouBackend(
         val body = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart("task", "1")
-            .addFormDataPart("folder_id", rawParentId)
+            .addFormDataPart("vie", "2")
+            .addFormDataPart("ve", "2")
             .addFormDataPart("id", "WU_FILE_0")
             .addFormDataPart("name", fileName)
             .addFormDataPart("size", len.toString())
+            .addFormDataPart("folder_id_bb_n", rawParentId)
             .addFormDataPart("upload_file", fileName, localFile.asRequestBody(mediaType))
             .build()
         val req = Request.Builder()
@@ -452,7 +454,7 @@ internal class LanzouBackend(
     companion object {
         private const val WEB_BASE = "https://pc.woozooo.com"
         private const val DOUPLOAD_URL = "$WEB_BASE/doupload.php"
-        private const val UPLOAD_URL = "$WEB_BASE/fileup.php"
+        internal const val UPLOAD_URL = "$WEB_BASE/html5up.php"
         private const val WEB_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 

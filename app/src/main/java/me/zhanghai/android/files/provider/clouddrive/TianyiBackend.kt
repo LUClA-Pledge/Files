@@ -6,12 +6,13 @@
 package me.zhanghai.android.files.provider.clouddrive
 
 import okhttp3.FormBody
-import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -21,12 +22,10 @@ import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.spec.X509EncodedKeySpec
 import java.time.Instant
-import java.time.ZoneOffset
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
 import java.util.Base64
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -41,10 +40,14 @@ internal class TianyiBackend(
         data class Family(val familyId: String, val nodeId: String) : SpaceRef()
     }
 
-    private data class UploadSession(
-        val sessionKey: String,
-        val sessionSecret: String
-    )
+    private val http1Client: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .build()
+    }
+
+    private val sessionKeyCache = ConcurrentHashMap<String, String>()
+    private val accessTokenCache = ConcurrentHashMap<String, String>()
 
     override fun verifyAccount(credentials: CloudCredentials): Pair<CloudAccountInfo, CloudCredentials> {
         val cookie = normalizeCookie(credentials.token)
@@ -91,14 +94,14 @@ internal class TianyiBackend(
                     parentId = parentId
                 )
             )
-            val families = runCatching {
-                getJson(FAMILY_LIST_URL, credentials).optJSONArray("familyInfoResp")
-            }.getOrNull()
+            val families = fetchFamilyList(credentials)
             if (families != null) {
                 for (i in 0 until families.length()) {
                     val f = families.optJSONObject(i) ?: continue
                     val fid = f.opt("familyId")?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: continue
-                    val remark = f.optString("remarkName").ifBlank { fid }
+                    val remark = f.optString("remarkName")
+                        .ifBlank { f.optString("familyName") }
+                        .ifBlank { fid }
                     result += CloudNode(
                         id = "f:$fid:",
                         name = "家庭云 - $remark",
@@ -116,13 +119,28 @@ internal class TianyiBackend(
         val result = mutableListOf<CloudNode>()
         var page = 1
         while (page <= 200) {
-            val url = when (ref) {
-                is SpaceRef.Personal ->
-                    "$PERSONAL_LIST_URL?pageSize=100&pageNum=$page&mediaType=0&folderId=${enc(ref.nodeId)}&iconOption=5&orderBy=lastOpTime&descending=true&noCache=${System.currentTimeMillis()}"
-                is SpaceRef.Family ->
-                    "$FAMILY_LIST_URL_ITEMS?familyId=${enc(ref.familyId)}&folderId=${enc(ref.nodeId)}&pageNum=$page&pageSize=100&iconOption=5&orderBy=lastOpTime&descending=true&noCache=${System.currentTimeMillis()}"
+            val json = when (ref) {
+                is SpaceRef.Personal -> {
+                    val url = "$PERSONAL_LIST_URL?pageSize=100&pageNum=$page&mediaType=0&folderId=${enc(ref.nodeId)}&iconOption=5&orderBy=lastOpTime&descending=true&noCache=${System.currentTimeMillis()}"
+                    getJson(url, credentials)
+                }
+                is SpaceRef.Family -> {
+                    val queryParams = linkedMapOf(
+                        "familyId" to ref.familyId,
+                        "folderId" to ref.nodeId,
+                        "pageNum" to page.toString(),
+                        "pageSize" to "100",
+                        "iconOption" to "5",
+                        "orderBy" to "lastOpTime",
+                        "descending" to "true"
+                    )
+                    runCatching {
+                        getOpenApiJson(API_FAMILY_LIST_ITEMS_URL, credentials, queryParams)
+                    }.getOrElse {
+                        getOpenWebJson(FAMILY_LIST_URL_ITEMS, credentials, queryParams)
+                    }
+                }
             }
-            val json = getJson(url, credentials)
             val fileListAO = json.optJSONObject("fileListAO") ?: break
             val folders = fileListAO.optJSONArray("folderList") ?: JSONArray()
             val files = fileListAO.optJSONArray("fileList") ?: JSONArray()
@@ -327,11 +345,18 @@ internal class TianyiBackend(
         node: CloudNode
     ): CloudDownloadSpec {
         val ref = decodeSpaceRef(node.id)
-        val url = when (ref) {
-            is SpaceRef.Personal -> "$PERSONAL_DOWNLOAD_URL?fileId=${enc(ref.nodeId)}"
-            is SpaceRef.Family -> "$FAMILY_DOWNLOAD_URL?familyId=${enc(ref.familyId)}&fileId=${enc(ref.nodeId)}"
+        val json = when (ref) {
+            is SpaceRef.Personal ->
+                getJson("$PERSONAL_DOWNLOAD_URL?fileId=${enc(ref.nodeId)}", credentials)
+            is SpaceRef.Family -> {
+                val params = mapOf("familyId" to ref.familyId, "fileId" to ref.nodeId)
+                runCatching {
+                    getOpenApiJson(API_FAMILY_DOWNLOAD_URL, credentials, params)
+                }.getOrElse {
+                    getOpenWebJson(FAMILY_DOWNLOAD_URL, credentials, params)
+                }
+            }
         }
-        val json = getJson(url, credentials)
         val rawUrl = json.optString("fileDownloadUrl").takeIf { it.isNotBlank() }
             ?: throw IOException(json.optString("res_message").ifBlank { "Tianyi download url missing" })
         return CloudDownloadSpec(
@@ -360,14 +385,13 @@ internal class TianyiBackend(
             is SpaceRef.Personal -> "/person"
             is SpaceRef.Family -> "/family"
         }
-        val session = fetchUploadSession(credentials)
+        val sessionKey = fetchSessionKey(credentials)
         val (pubKeyPem, pkId) = fetchRsaKey(credentials)
-        val aesKey = UUID.randomUUID().toString().replace("-", "").substring(0, 16)
 
         val fileSize = localFile.length()
         val sliceSize = 10L * 1024L * 1024L
-        val fileMd5 = CloudDriveUploadHelpers.md5Hex(localFile).uppercase(Locale.US)
-        val sliceMd5 = firstSliceMd5Hex(localFile, sliceSize).uppercase(Locale.US)
+        val fileMd5 = CloudDriveUploadHelpers.md5Hex(localFile).lowercase(Locale.US)
+        val sliceMd5 = computeSliceMd5(localFile, sliceSize, fileMd5)
 
         val initParams = linkedMapOf(
             "parentFolderId" to when (ref) {
@@ -390,8 +414,7 @@ internal class TianyiBackend(
         val initJson = callUploadApi(
             path = "$prefix/initMultiUpload",
             params = initParams,
-            session = session,
-            aesKey = aesKey,
+            sessionKey = sessionKey,
             pubKeyPem = pubKeyPem,
             pkId = pkId
         )
@@ -402,54 +425,29 @@ internal class TianyiBackend(
 
         if (!fileDataExists && fileSize > 0L) {
             val partCount = maxOf(1, ((fileSize + sliceSize - 1L) / sliceSize).toInt())
-            val partInfos = buildList {
-                for (i in 0 until partCount) {
-                    val start = i.toLong() * sliceSize
-                    val len = minOf(sliceSize, fileSize - start)
-                    val md5B64 = sliceMd5Base64(localFile, start, len)
-                    add("${i + 1}-$md5B64")
-                }
-            }.joinToString(",")
-
-            val urlsJson = callUploadApi(
-                path = "$prefix/getMultiUploadUrls",
-                params = mapOf(
-                    "partInfo" to partInfos,
-                    "uploadFileId" to uploadFileId
-                ),
-                session = session,
-                aesKey = aesKey,
-                pubKeyPem = pubKeyPem,
-                pkId = pkId
-            )
-            val uploadUrls = urlsJson.optJSONObject("uploadUrls")
-                ?: throw IOException("Tianyi getMultiUploadUrls missing uploadUrls")
-
             for (i in 0 until partCount) {
                 val partNum = i + 1
+                val start = i.toLong() * sliceSize
+                val len = minOf(sliceSize, fileSize - start)
+                val md5B64 = sliceMd5Base64(localFile, start, len)
+                val urlsJson = callUploadApi(
+                    path = "$prefix/getMultiUploadUrls",
+                    params = mapOf(
+                        "partInfo" to "$partNum-$md5B64",
+                        "uploadFileId" to uploadFileId
+                    ),
+                    sessionKey = sessionKey,
+                    pubKeyPem = pubKeyPem,
+                    pkId = pkId
+                )
+                val uploadUrls = urlsJson.optJSONObject("uploadUrls")
+                    ?: urlsJson.optJSONObject("data")
+                    ?: throw IOException("Tianyi getMultiUploadUrls missing uploadUrls")
                 val partObj = uploadUrls.optJSONObject("partNumber_$partNum")
                     ?: throw IOException("Tianyi missing upload URL for part $partNum")
                 val reqUrl = partObj.optString("requestURL")
-                val reqHeaders = partObj.optString("requestHeader")
-                val start = i.toLong() * sliceSize
-                val len = minOf(sliceSize, fileSize - start)
-                val putReq = Request.Builder()
-                    .url(reqUrl)
-                    .apply {
-                        for (line in reqHeaders.split('&')) {
-                            val idx = line.indexOf('=')
-                            if (idx > 0) {
-                                header(line.substring(0, idx), line.substring(idx + 1))
-                            }
-                        }
-                    }
-                    .put(CloudDriveUploadHelpers.fileSliceRequestBody(localFile, start, len, null))
-                    .build()
-                httpClient.newCall(putReq).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw IOException("Tianyi upload part $partNum failed (${resp.code})")
-                    }
-                }
+                val reqHeaders = percentDecode(partObj.optString("requestHeader"))
+                uploadPartWithRetry(reqUrl, reqHeaders, partNum, localFile, start, len)
             }
         }
 
@@ -462,11 +460,57 @@ internal class TianyiBackend(
                 "lazyCheck" to "1",
                 "opertype" to "3"
             ),
-            session = session,
-            aesKey = aesKey,
+            sessionKey = sessionKey,
             pubKeyPem = pubKeyPem,
             pkId = pkId
         )
+    }
+
+    private fun uploadPartWithRetry(
+        reqUrl: String,
+        decodedHeaders: String,
+        partNum: Int,
+        localFile: File,
+        start: Long,
+        len: Long
+    ) {
+        val backoffMs = longArrayOf(500L, 1500L)
+        var lastError: IOException? = null
+        for (attempt in 0..2) {
+            val putReq = Request.Builder()
+                .url(reqUrl)
+                .apply {
+                    for (line in decodedHeaders.split('&')) {
+                        val idx = line.indexOf('=')
+                        if (idx > 0) {
+                            header(line.substring(0, idx), line.substring(idx + 1))
+                        }
+                    }
+                }
+                .put(CloudDriveUploadHelpers.fileSliceRequestBody(localFile, start, len, null))
+                .build()
+            try {
+                http1Client.newCall(putReq).execute().use { resp ->
+                    if (resp.isSuccessful) return
+                    val err = IOException("Tianyi upload part $partNum failed (${resp.code})")
+                    if (resp.code in 400..499 && resp.code != 408 && resp.code != 429) {
+                        throw err
+                    }
+                    lastError = err
+                }
+            } catch (e: IOException) {
+                lastError = e
+            }
+            if (attempt < backoffMs.size) {
+                try {
+                    Thread.sleep(backoffMs[attempt])
+                } catch (ie: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw IOException("Tianyi upload interrupted", ie)
+                }
+            }
+        }
+        throw lastError ?: IOException("Tianyi upload part $partNum failed")
     }
 
     private fun waitBatchTask(credentials: CloudCredentials, type: String, taskId: String) {
@@ -485,14 +529,163 @@ internal class TianyiBackend(
         throw IOException("Tianyi batch task timed out")
     }
 
-    private fun fetchUploadSession(credentials: CloudCredentials): UploadSession {
-        val json = getJson(USER_BRIEF_URL, credentials)
-        val sk = json.optString("sessionKey")
-        val ss = json.optString("sessionSecret")
-        if (sk.isBlank() || ss.isBlank()) {
-            throw IOException("Tianyi upload sessionKey/sessionSecret missing")
+    private fun fetchFamilyList(credentials: CloudCredentials): JSONArray? {
+        val json = runCatching {
+            getOpenApiJson(API_FAMILY_LIST_URL, credentials)
+        }.getOrElse {
+            runCatching { getOpenWebJson(FAMILY_LIST_URL, credentials) }.getOrNull()
+        } ?: return null
+        json.optJSONArray("familyInfoResp")?.let { return it }
+        json.optJSONObject("familyInfoResp")?.let { single ->
+            return JSONArray().put(single)
         }
-        return UploadSession(sk, ss)
+        return null
+    }
+
+    private fun fetchSessionKey(credentials: CloudCredentials, forceRefresh: Boolean = false): String {
+        val cacheKey = normalizeCookie(credentials.token)
+        if (!forceRefresh) {
+            sessionKeyCache[cacheKey]?.let { return it }
+        }
+        val ts = System.currentTimeMillis()
+        val briefUrls = listOf(
+            "$WEB_BASE/v2/getUserBriefInfo.action?noCache=$ts",
+            "$USER_BRIEF_URL?noCache=$ts"
+        )
+        for (url in briefUrls) {
+            val json = runCatching { getJson(url, credentials) }.getOrNull() ?: continue
+            val sk = json.optString("sessionKey")
+            if (sk.isNotBlank()) {
+                sessionKeyCache[cacheKey] = sk
+                return sk
+            }
+        }
+        throw IOException("Tianyi sessionKey missing; please re-login")
+    }
+
+    private fun fetchAccessToken(credentials: CloudCredentials, forceRefresh: Boolean = false): String {
+        val cacheKey = normalizeCookie(credentials.token)
+        if (!forceRefresh) {
+            accessTokenCache[cacheKey]?.let { return it }
+        }
+        val json = getOpenWebJson(ACCESS_TOKEN_URL, credentials)
+        val token = json.optString("accessToken")
+        if (token.isBlank()) {
+            throw IOException(json.optString("errorMsg").ifBlank { "Tianyi accessToken missing" })
+        }
+        accessTokenCache[cacheKey] = token
+        return token
+    }
+
+    private fun getOpenWebJson(
+        baseUrl: String,
+        credentials: CloudCredentials,
+        queryParams: Map<String, String> = emptyMap()
+    ): JSONObject {
+        for (attempt in 0..1) {
+            val sessionKey = fetchSessionKey(credentials, forceRefresh = attempt > 0)
+            val ts = System.currentTimeMillis().toString()
+            val allParams = LinkedHashMap<String, String>(queryParams.size + 2).apply {
+                putAll(queryParams)
+                put("sessionKey", sessionKey)
+                put("noCache", ts)
+            }
+            val signMap = LinkedHashMap<String, String>(allParams.size + 2).apply {
+                putAll(allParams)
+                put("Timestamp", ts)
+                put("AppKey", WEB_APP_KEY)
+            }
+            val signature = signOpenParamsMd5(signMap)
+            val urlBuilder = baseUrl.toHttpUrl().newBuilder()
+            for ((k, v) in allParams) {
+                urlBuilder.addQueryParameter(k, v)
+            }
+            val req = Request.Builder()
+                .url(urlBuilder.build())
+                .header("Cookie", normalizeCookie(credentials.token))
+                .header("Accept", "application/json;charset=UTF-8")
+                .header("Sign-Type", "1")
+                .header("AppKey", WEB_APP_KEY)
+                .header("Timestamp", ts)
+                .header("Signature", signature)
+                .header("User-Agent", WEB_UA)
+                .header("Referer", WEB_REFERER)
+                .get()
+                .build()
+            val (code, text) = httpClient.newCall(req).execute().use { resp ->
+                resp.code to resp.body.string()
+            }
+            val json = if (text.isNotBlank() && text.trimStart().startsWith("{")) {
+                JSONObject(text)
+            } else {
+                JSONObject()
+            }
+            val errCode = json.optString("errorCode")
+            if (attempt == 0 && errCode == "InvalidSessionKey") {
+                continue
+            }
+            if (code !in 200..299 || text.isBlank() || errCode.isNotBlank()) {
+                val msg = json.optString("errorMsg")
+                    .ifBlank { json.optString("res_message") }
+                    .ifBlank { "Tianyi OpenWeb HTTP $code ($errCode)" }
+                throw IOException(msg)
+            }
+            return json
+        }
+        throw IOException("Tianyi OpenWeb request failed")
+    }
+
+    private fun getOpenApiJson(
+        baseUrl: String,
+        credentials: CloudCredentials,
+        queryParams: Map<String, String> = emptyMap()
+    ): JSONObject {
+        for (attempt in 0..1) {
+            val accessToken = fetchAccessToken(credentials, forceRefresh = attempt > 0)
+            val ts = System.currentTimeMillis().toString()
+            val signMap = LinkedHashMap<String, String>(queryParams.size + 2).apply {
+                putAll(queryParams)
+                put("Timestamp", ts)
+                put("AccessToken", accessToken)
+            }
+            val signature = signOpenParamsMd5(signMap)
+            val urlBuilder = baseUrl.toHttpUrl().newBuilder()
+            for ((k, v) in queryParams) {
+                urlBuilder.addQueryParameter(k, v)
+            }
+            val req = Request.Builder()
+                .url(urlBuilder.build())
+                .header("Accept", "application/json;charset=UTF-8")
+                .header("Sign-Type", "1")
+                .header("Accesstoken", accessToken)
+                .header("Timestamp", ts)
+                .header("Signature", signature)
+                .header("User-Agent", WEB_UA)
+                .header("Referer", WEB_REFERER)
+                .get()
+                .build()
+            val (code, text) = httpClient.newCall(req).execute().use { resp ->
+                resp.code to resp.body.string()
+            }
+            val json = if (text.isNotBlank() && text.trimStart().startsWith("{")) {
+                JSONObject(text)
+            } else {
+                JSONObject()
+            }
+            val errCode = json.optString("errorCode")
+            if (attempt == 0 && (errCode == "InvalidAccessToken" || errCode == "InvalidSessionKey" || code == 400)) {
+                accessTokenCache.remove(normalizeCookie(credentials.token))
+                continue
+            }
+            if (code !in 200..299 || text.isBlank() || errCode.isNotBlank()) {
+                val msg = json.optString("errorMsg")
+                    .ifBlank { json.optString("res_message") }
+                    .ifBlank { "Tianyi OpenAPI HTTP $code ($errCode)" }
+                throw IOException(msg)
+            }
+            return json
+        }
+        throw IOException("Tianyi OpenAPI request failed")
     }
 
     private fun fetchRsaKey(credentials: CloudCredentials): Pair<String, String> {
@@ -508,22 +701,23 @@ internal class TianyiBackend(
     private fun callUploadApi(
         path: String,
         params: Map<String, String>,
-        session: UploadSession,
-        aesKey: String,
+        sessionKey: String,
         pubKeyPem: String,
         pkId: String
     ): JSONObject {
+        val uuid = UUID.randomUUID().toString().replace("-", "").substring(0, 24)
+        val aesKey = uuid.substring(0, 16)
         val query = params.entries.joinToString("&") { "${it.key}=${it.value}" }
         val encryptedParams = aesEcbEncryptHex(query, aesKey)
-        val requestDate = HTTP_DATE_FORMATTER.format(ZonedDateTime.now(ZoneOffset.UTC))
-        val encryptionText = rsaEncryptBase64(aesKey, pubKeyPem)
-        val stringToSign = "SessionKey=${session.sessionKey}&Operate=GET&RequestURI=$path&Date=$requestDate&params=$encryptedParams"
-        val signature = hmacSha1Hex(stringToSign, session.sessionSecret)
+        val requestDate = System.currentTimeMillis().toString()
+        val encryptionText = rsaEncryptBase64(uuid, pubKeyPem)
+        val stringToSign = "SessionKey=$sessionKey&Operate=GET&RequestURI=$path&Date=$requestDate&params=$encryptedParams"
+        val signature = hmacSha1Hex(stringToSign, uuid)
 
         val req = Request.Builder()
             .url("$UPLOAD_BASE$path?params=$encryptedParams")
             .header("Accept", "application/json;charset=UTF-8")
-            .header("SessionKey", session.sessionKey)
+            .header("SessionKey", sessionKey)
             .header("Signature", signature)
             .header("X-Request-Date", requestDate)
             .header("X-Request-ID", UUID.randomUUID().toString())
@@ -550,7 +744,7 @@ internal class TianyiBackend(
         val cipher = Cipher.getInstance("AES/ECB/PKCS5Padding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(aesKey.toByteArray(StandardCharsets.UTF_8), "AES"))
         val encrypted = cipher.doFinal(plain.toByteArray(StandardCharsets.UTF_8))
-        return encrypted.joinToString("") { "%02X".format(it) }
+        return encrypted.joinToString("") { "%02x".format(it) }
     }
 
     private fun rsaEncryptBase64(plain: String, pubKeyRaw: String): String {
@@ -569,23 +763,7 @@ internal class TianyiBackend(
         val mac = Mac.getInstance("HmacSHA1")
         mac.init(SecretKeySpec(secret.toByteArray(StandardCharsets.UTF_8), "HmacSHA1"))
         return mac.doFinal(data.toByteArray(StandardCharsets.UTF_8))
-            .joinToString("") { "%02X".format(it) }
-    }
-
-    private fun firstSliceMd5Hex(file: File, sliceSize: Long): String {
-        val md = MessageDigest.getInstance("MD5")
-        val len = minOf(file.length(), sliceSize)
-        RandomAccessFile(file, "r").use { raf ->
-            val buf = ByteArray(64 * 1024)
-            var remaining = len
-            while (remaining > 0L) {
-                val read = raf.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
-                if (read <= 0) break
-                md.update(buf, 0, read)
-                remaining -= read
-            }
-        }
-        return md.digest().joinToString("") { "%02x".format(it) }
+            .joinToString("") { "%02x".format(it) }
     }
 
     private fun sliceMd5Base64(file: File, start: Long, length: Long): String {
@@ -670,18 +848,23 @@ internal class TianyiBackend(
 
     companion object {
         private const val WEB_BASE = "https://cloud.189.cn"
+        private const val API_BASE = "https://api.cloud.189.cn"
         private const val WEB_REFERER = "$WEB_BASE/web/main/"
         private const val UPLOAD_BASE = "https://upload.cloud.189.cn"
+        private const val WEB_APP_KEY = "600100422"
         private const val WEB_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
         private const val USER_BRIEF_URL = "$WEB_BASE/api/portal/v2/getUserBriefInfo.action"
         private const val USER_SIZE_INFO_URL = "$WEB_BASE/api/portal/getUserSizeInfo.action"
         private const val GENERATE_RSA_KEY_URL = "$WEB_BASE/api/security/generateRsaKey.action"
+        private const val ACCESS_TOKEN_URL = "$WEB_BASE/api/open/oauth2/getAccessTokenBySsKey.action"
         private const val FAMILY_LIST_URL = "$WEB_BASE/api/open/family/manage/getFamilyList.action"
+        private const val API_FAMILY_LIST_URL = "$API_BASE/open/family/manage/getFamilyList.action"
 
         private const val PERSONAL_LIST_URL = "$WEB_BASE/api/open/file/listFiles.action"
         private const val FAMILY_LIST_URL_ITEMS = "$WEB_BASE/api/open/family/file/listFiles.action"
+        private const val API_FAMILY_LIST_ITEMS_URL = "$API_BASE/open/family/file/listFiles.action"
         private const val PERSONAL_CREATE_FOLDER_URL = "$WEB_BASE/api/open/file/createFolder.action"
         private const val FAMILY_CREATE_FOLDER_URL = "$WEB_BASE/api/open/family/file/createFolder.action"
         private const val PERSONAL_RENAME_FILE_URL = "$WEB_BASE/api/open/file/renameFile.action"
@@ -690,13 +873,73 @@ internal class TianyiBackend(
         private const val FAMILY_RENAME_FOLDER_URL = "$WEB_BASE/api/open/family/file/renameFolder.action"
         private const val PERSONAL_DOWNLOAD_URL = "$WEB_BASE/api/open/file/getFileDownloadUrl.action"
         private const val FAMILY_DOWNLOAD_URL = "$WEB_BASE/api/open/family/file/getFileDownloadUrl.action"
+        private const val API_FAMILY_DOWNLOAD_URL = "$API_BASE/open/family/file/getFileDownloadUrl.action"
         private const val CREATE_BATCH_TASK_URL = "$WEB_BASE/api/open/batch/createBatchTask.action"
         private const val CHECK_BATCH_TASK_URL = "$WEB_BASE/api/open/batch/checkBatchTask.action"
 
-        private val HTTP_DATE_FORMATTER = DateTimeFormatter.ofPattern(
-            "EEE, dd MMM yyyy HH:mm:ss 'GMT'",
-            Locale.US
-        ).withZone(ZoneOffset.UTC)
+        internal fun signOpenParamsMd5(params: Map<String, String>): String {
+            val joined = params.entries
+                .map { "${it.key}=${it.value}" }
+                .sorted()
+                .joinToString("&")
+            val digest = MessageDigest.getInstance("MD5")
+                .digest(joined.toByteArray(StandardCharsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }
+        }
+
+        internal fun percentDecode(input: String): String {
+            if (!input.contains('%')) return input
+            val out = ByteArrayOutputStream(input.length)
+            var i = 0
+            while (i < input.length) {
+                val c = input[i]
+                if (c == '%' && i + 2 < input.length) {
+                    val hi = Character.digit(input[i + 1], 16)
+                    val lo = Character.digit(input[i + 2], 16)
+                    if (hi >= 0 && lo >= 0) {
+                        out.write((hi shl 4) or lo)
+                        i += 3
+                        continue
+                    }
+                }
+                val bytes = c.toString().toByteArray(StandardCharsets.UTF_8)
+                out.write(bytes)
+                i++
+            }
+            return String(out.toByteArray(), StandardCharsets.UTF_8)
+        }
+
+        internal fun computeSliceMd5(
+            file: File,
+            sliceSize: Long,
+            fileMd5Lower: String
+        ): String {
+            val fileSize = file.length()
+            if (fileSize <= sliceSize) {
+                return fileMd5Lower
+            }
+            val partMd5s = mutableListOf<String>()
+            RandomAccessFile(file, "r").use { raf ->
+                val buf = ByteArray(64 * 1024)
+                var offset = 0L
+                while (offset < fileSize) {
+                    val md = MessageDigest.getInstance("MD5")
+                    var remaining = minOf(sliceSize, fileSize - offset)
+                    while (remaining > 0L) {
+                        val read = raf.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                        if (read <= 0) break
+                        md.update(buf, 0, read)
+                        remaining -= read
+                        offset += read
+                    }
+                    partMd5s += md.digest().joinToString("") { "%02X".format(it) }
+                }
+            }
+            val joined = partMd5s.joinToString("\n")
+            val digest = MessageDigest.getInstance("MD5")
+                .digest(joined.toByteArray(StandardCharsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }
+        }
 
         fun isValidCookie(cookie: String): Boolean = cookie.contains("COOKIE_LOGIN_USER=")
     }

@@ -6,6 +6,7 @@
 package me.zhanghai.android.files.provider.clouddrive
 
 import okhttp3.OkHttpClient
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -15,6 +16,11 @@ import org.junit.Test
 import java.io.File
 import java.net.URI
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Base64
 
 class CloudDriveProtocolTest {
@@ -115,5 +121,70 @@ class CloudDriveProtocolTest {
             temp.delete()
         }
         assertNotNull(CloudDriveUploadHelpers.httpDateRfc1123())
+    }
+
+    @Test
+    fun lanzouUsesHtml5UpEndpoint() {
+        assertEquals("https://pc.woozooo.com/html5up.php", LanzouBackend.UPLOAD_URL)
+    }
+
+    @Test
+    fun tianyiOpenSigningAndPercentDecodeAndSliceMd5() {
+        val params = linkedMapOf(
+            "familyId" to "123",
+            "Timestamp" to "1700000000000",
+            "AccessToken" to "tok"
+        )
+        val expectedRaw = "AccessToken=tok&Timestamp=1700000000000&familyId=123"
+        val expectedMd5 = MessageDigest.getInstance("MD5")
+            .digest(expectedRaw.toByteArray(StandardCharsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        assertEquals(expectedMd5, TianyiBackend.signOpenParamsMd5(params))
+
+        assertEquals(
+            "Authorization=OSS ak:sig+1/2=&x-oss-date=Tue, 29 Dec",
+            TianyiBackend.percentDecode("Authorization=OSS%20ak%3Asig%2B1%2F2%3D&x-oss-date=Tue%2C%2029%20Dec")
+        )
+        assertEquals("a+b+c", TianyiBackend.percentDecode("a+b%2Bc"))
+
+        val temp = File.createTempFile("tianyi_slice_test_", ".bin")
+        try {
+            temp.writeBytes("abcdefghij".toByteArray(StandardCharsets.UTF_8))
+            val fullMd5 = CloudDriveUploadHelpers.md5Hex(temp)
+            assertEquals(fullMd5, TianyiBackend.computeSliceMd5(temp, 16L, fullMd5))
+
+            val partHashes = listOf("abcd", "efgh", "ij").map { chunk ->
+                MessageDigest.getInstance("MD5")
+                    .digest(chunk.toByteArray(StandardCharsets.UTF_8))
+                    .joinToString("") { "%02X".format(it) }
+            }
+            val expectedSliceMd5 = MessageDigest.getInstance("MD5")
+                .digest(partHashes.joinToString("\n").toByteArray(StandardCharsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+            assertEquals(expectedSliceMd5, TianyiBackend.computeSliceMd5(temp, 4L, fullMd5))
+        } finally {
+            temp.delete()
+        }
+    }
+
+    @Test
+    fun guangYaTimestampExtraction() {
+        val secJson = JSONObject().put("utime", 1735548000L)
+        assertEquals(Instant.ofEpochSecond(1735548000L), GuangYaBackend.extractModifiedInstant(secJson))
+
+        val millisJson = JSONObject().put("utime", 1735548000123L)
+        assertEquals(Instant.ofEpochMilli(1735548000123L), GuangYaBackend.extractModifiedInstant(millisJson))
+
+        val zeroUpdateJson = JSONObject()
+            .put("updateTime", 0)
+            .put("createTime", "2026-12-30 16:40:00")
+        val expectedLocal = LocalDateTime.parse(
+            "2026-12-30 16:40:00",
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+        ).atZone(ZoneId.systemDefault()).toInstant()
+        assertEquals(expectedLocal, GuangYaBackend.extractModifiedInstant(zeroUpdateJson))
+
+        val offsetJson = JSONObject().put("updatedAt", "2026-12-30T16:40:00+08:00")
+        assertEquals(Instant.parse("2026-12-30T08:40:00Z"), GuangYaBackend.extractModifiedInstant(offsetJson))
     }
 }

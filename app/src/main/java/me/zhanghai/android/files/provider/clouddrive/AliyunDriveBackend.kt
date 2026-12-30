@@ -7,6 +7,7 @@ package me.zhanghai.android.files.provider.clouddrive
 
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.bouncycastle.asn1.sec.SECNamedCurves
@@ -45,6 +46,11 @@ internal class AliyunDriveBackend(
 
     private val driveIdsCache = ConcurrentHashMap<String, DriveIds>()
     private val sessionCache = ConcurrentHashMap<String, SessionCrypto>()
+    private val http1Client: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .build()
+    }
 
     override fun verifyAccount(credentials: CloudCredentials): Pair<CloudAccountInfo, CloudCredentials> {
         var active = normalizeCredentials(credentials)
@@ -328,17 +334,7 @@ internal class AliyunDriveBackend(
                 val start = (partNum - 1).toLong() * partSize
                 val len = minOf(partSize, fileSize - start)
                 if (len <= 0L) continue
-                val req = Request.Builder()
-                    .url(uploadUrl)
-                    .header("Referer", WEB_REFERER)
-                    .header("User-Agent", WEB_UA)
-                    .put(CloudDriveUploadHelpers.fileSliceRequestBody(localFile, start, len, null))
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw IOException("Aliyun upload part $partNum failed (${resp.code})")
-                    }
-                }
+                uploadPartWithRetry(uploadUrl, partNum, localFile, start, len)
             }
         }
 
@@ -348,6 +344,46 @@ internal class AliyunDriveBackend(
             .put("upload_id", uploadId)
             .toString()
         executeApi(authority, credentials, COMPLETE_FILE_URL, completeBody)
+    }
+
+    private fun uploadPartWithRetry(
+        uploadUrl: String,
+        partNum: Int,
+        localFile: File,
+        start: Long,
+        len: Long
+    ) {
+        val backoffMs = longArrayOf(500L, 1500L)
+        var lastError: IOException? = null
+        for (attempt in 0..2) {
+            val req = Request.Builder()
+                .url(uploadUrl)
+                .header("Referer", WEB_REFERER)
+                .header("User-Agent", WEB_UA)
+                .put(CloudDriveUploadHelpers.fileSliceRequestBody(localFile, start, len, null))
+                .build()
+            try {
+                http1Client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) return
+                    val err = IOException("Aliyun upload part $partNum failed (${resp.code})")
+                    if (resp.code in 400..499 && resp.code != 408 && resp.code != 429) {
+                        throw err
+                    }
+                    lastError = err
+                }
+            } catch (e: IOException) {
+                lastError = e
+            }
+            if (attempt < backoffMs.size) {
+                try {
+                    Thread.sleep(backoffMs[attempt])
+                } catch (ie: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw IOException("Aliyun upload interrupted", ie)
+                }
+            }
+        }
+        throw lastError ?: IOException("Aliyun upload part $partNum failed")
     }
 
     private fun getOrFetchDriveIds(
@@ -384,11 +420,21 @@ internal class AliyunDriveBackend(
         body: String
     ): JSONObject {
         var active = normalizeCredentials(credentials)
+        var useHttp1 = false
         for (attempt in 0..2) {
             val session = ensureSession(authority, active)
             val req = buildApiRequest(url, body, active, session).build()
-            val (code, text) = httpClient.newCall(req).execute().use { resp ->
-                resp.code to resp.body.string()
+            val client = if (useHttp1) http1Client else httpClient
+            val (code, text) = try {
+                client.newCall(req).execute().use { resp ->
+                    resp.code to resp.body.string()
+                }
+            } catch (e: IOException) {
+                if (attempt < 2) {
+                    useHttp1 = true
+                    continue
+                }
+                throw e
             }
             val json = if (text.isNotBlank() && text.trimStart().startsWith("{")) {
                 JSONObject(text)

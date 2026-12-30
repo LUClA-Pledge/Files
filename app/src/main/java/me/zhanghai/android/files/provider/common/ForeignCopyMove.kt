@@ -294,9 +294,21 @@ internal object ForeignCopyMove {
             emptyArray()
         }
         var attempt = 0
+        var reportedProgress = 0L
         while (true) {
             if (copyOptions.replaceExisting || attempt > 0) {
                 target.deleteIfExists()
+            }
+            var attemptCopied = 0L
+            val attemptProgressListener: ((Long) -> Unit)? = copyOptions.progressListener?.let { listener ->
+                { delta ->
+                    attemptCopied += delta
+                    if (attemptCopied > reportedProgress) {
+                        val advance = attemptCopied - reportedProgress
+                        reportedProgress = attemptCopied
+                        listener(advance)
+                    }
+                }
             }
             try {
                 source.newInputStream(*openOptions).use { inputStream ->
@@ -307,7 +319,7 @@ internal object ForeignCopyMove {
                     try {
                         inputStream.copyTo(
                             outputStream, copyOptions.progressIntervalMillis,
-                            copyOptions.progressListener
+                            attemptProgressListener
                         )
                         successful = true
                     } finally {

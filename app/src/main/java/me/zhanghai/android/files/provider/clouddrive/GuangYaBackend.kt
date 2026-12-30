@@ -15,6 +15,10 @@ import java.io.File
 import java.io.IOException
 import java.net.URLEncoder
 import java.time.Instant
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.ThreadLocalRandom
 
 internal class GuangYaBackend(
@@ -201,14 +205,7 @@ internal class GuangYaBackend(
                     else -> item.optBoolean("isDir") || item.optBoolean("dir") ||
                         item.optBoolean("isFolder") || item.optString("dirName").isNotBlank()
                 }
-                val timeRaw = firstNonBlank(
-                    item.optString("updatedAt"),
-                    item.optString("updateAt"),
-                    item.optString("updated_at"),
-                    item.optString("mtime"),
-                    item.optString("createdAt")
-                )
-                val modified = parseInstant(timeRaw)
+                val modified = extractModifiedInstant(item)
                 val md5Raw = firstNonBlank(
                     item.optString("md5"),
                     item.optString("fileMd5"),
@@ -547,14 +544,6 @@ internal class GuangYaBackend(
     private fun dataOf(json: JSONObject): JSONObject? =
         json.optJSONObject("data") ?: json.takeIf { it.length() > 0 }
 
-    private fun parseInstant(raw: String): Instant {
-        if (raw.isBlank()) return Instant.EPOCH
-        raw.toLongOrNull()?.let { num ->
-            return if (num > 10_000_000_000L) Instant.ofEpochMilli(num) else Instant.ofEpochSecond(num)
-        }
-        return runCatching { Instant.parse(raw) }.getOrDefault(Instant.EPOCH)
-    }
-
     private fun firstNonBlank(vararg values: String): String =
         values.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
 
@@ -587,6 +576,69 @@ internal class GuangYaBackend(
         private const val DEFAULT_DEVICE_ID = "0123456789abcdef0123456789abcdef"
         private val UPLOAD_PENDING_CODES = setOf("145", "146", "147", "155", "163")
         private val JSON_MEDIA_TYPE = "application/json; charset=UTF-8".toMediaType()
+        private val SPACE_DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+        private val TIME_FIELD_KEYS = listOf(
+            "utime",
+            "updateTime",
+            "updatedAt",
+            "updateAt",
+            "updated_at",
+            "update_time",
+            "modifyTime",
+            "modifiedTime",
+            "mtime",
+            "ctime",
+            "createTime",
+            "createdAt",
+            "createAt",
+            "created_at",
+            "create_time"
+        )
+
+        internal fun extractModifiedInstant(item: JSONObject): Instant {
+            val candidates = listOfNotNull(
+                item,
+                item.optJSONObject("res"),
+                item.optJSONObject("fileInfo")
+            )
+            for (obj in candidates) {
+                for (key in TIME_FIELD_KEYS) {
+                    if (obj.isNull(key)) continue
+                    val raw = obj.opt(key)?.toString()?.trim().orEmpty()
+                    val parsed = parseInstantOrNull(raw)
+                    if (parsed != null && parsed.isAfter(Instant.EPOCH)) {
+                        return parsed
+                    }
+                }
+            }
+            return Instant.EPOCH
+        }
+
+        internal fun parseInstantOrNull(raw: String): Instant? {
+            val s = raw.trim()
+            if (s.isBlank() || s.equals("null", ignoreCase = true)) return null
+            val num = s.toLongOrNull() ?: s.toDoubleOrNull()?.toLong()
+            if (num != null) {
+                if (num <= 0L) return null
+                return if (num > 10_000_000_000L) {
+                    Instant.ofEpochMilli(num)
+                } else {
+                    Instant.ofEpochSecond(num)
+                }
+            }
+            return runCatching { Instant.parse(s) }.getOrNull()
+                ?: runCatching { OffsetDateTime.parse(s).toInstant() }.getOrNull()
+                ?: runCatching {
+                    LocalDateTime.parse(s, SPACE_DATE_TIME_FORMATTER)
+                        .atZone(ZoneId.systemDefault())
+                        .toInstant()
+                }.getOrNull()
+                ?: runCatching {
+                    LocalDateTime.parse(s)
+                        .atZone(ZoneId.systemDefault())
+                        .toInstant()
+                }.getOrNull()
+        }
 
         fun newDeviceId(): String {
             val rnd = ThreadLocalRandom.current()
