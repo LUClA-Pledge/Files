@@ -197,8 +197,12 @@ class FileListActivity : AppActivity() {
                 val localOnly = intent.getBooleanExtra(Intent.EXTRA_LOCAL_ONLY, false)
                 val allowMultiple = mode != PickOptions.Mode.CREATE_FILE &&
                     intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)
-                pickOptions =
-                    PickOptions(mode, fileName, readOnly, mimeTypes, localOnly, allowMultiple)
+                val skipCreateEmptyFile = mode == PickOptions.Mode.CREATE_FILE &&
+                    intent.getBooleanExtra(EXTRA_SKIP_CREATE_EMPTY_FILE, false)
+                pickOptions = PickOptions(
+                    mode, fileName, readOnly, mimeTypes, localOnly, allowMultiple,
+                    skipCreateEmptyFile
+                )
             }
             Intent.ACTION_OPEN_DOCUMENT_TREE, ACTION_OPEN_EXTERNAL_DIRECTORY -> {
                 val localOnly = intent.getBooleanExtra(Intent.EXTRA_LOCAL_ONLY, false)
@@ -286,6 +290,9 @@ class FileListActivity : AppActivity() {
 
         private const val PASTE_FILES_SAVED_MAX = 100
 
+        private const val EXTRA_SKIP_CREATE_EMPTY_FILE =
+            "me.zhanghai.android.files.intent.extra.SKIP_CREATE_EMPTY_FILE"
+
         private const val ACTION_VIEW_DOWNLOADS =
             "me.zhanghai.android.files.intent.action.VIEW_DOWNLOADS"
 
@@ -312,7 +319,9 @@ class FileListActivity : AppActivity() {
             if (resultCode == RESULT_OK) intent?.extraPath else null
     }
 
-    class CreateFileContract : ActivityResultContract<Triple<MimeType, String?, Path?>, Path?>() {
+    class CreateFileContract(
+        private val skipCreateEmptyFile: Boolean = false
+    ) : ActivityResultContract<Triple<MimeType, String?, Path?>, Path?>() {
         override fun createIntent(
             context: Context,
             input: Triple<MimeType, String?, Path?>
@@ -324,6 +333,9 @@ class FileListActivity : AppActivity() {
                 .apply {
                     input.second?.let { putExtra(Intent.EXTRA_TITLE, it) }
                     input.third?.let { extraPath = it }
+                    if (skipCreateEmptyFile) {
+                        putExtra(EXTRA_SKIP_CREATE_EMPTY_FILE, true)
+                    }
                 }
 
         override fun parseResult(resultCode: Int, intent: Intent?): Path? =

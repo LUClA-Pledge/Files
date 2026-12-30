@@ -10,6 +10,7 @@ import java8.nio.charset.StandardCharsets
 import java8.nio.file.Path
 import me.zhanghai.android.files.R
 import me.zhanghai.android.files.compat.PreferenceManagerCompat
+import me.zhanghai.android.files.provider.archive.isUnsupportedEncryption
 import me.zhanghai.android.files.provider.common.DelegateForceableSeekableByteChannel
 import me.zhanghai.android.files.provider.common.DelegateInputStream
 import me.zhanghai.android.files.provider.common.DelegateNonForceableSeekableByteChannel
@@ -90,26 +91,50 @@ object ArchiveReader {
     @Throws(IOException::class)
     private fun readEntries(file: Path, passwords: List<String>): List<ReadArchive.Entry> {
         val charset = archiveFileNameCharset
-        val (archive, closeable) = openArchive(file, passwords)
-        return closeable.use {
-            buildList {
-                while (true) {
-                    this += archive.readEntry(charset) ?: break
+        return try {
+            val (archive, closeable) = openArchive(file, passwords)
+            closeable.use {
+                buildList {
+                    while (true) {
+                        this += archive.readEntry(charset) ?: break
+                    }
                 }
+            }
+        } catch (e: me.zhanghai.android.libarchive.ArchiveException) {
+            if (e.isUnsupportedEncryption()) {
+                SevenZipArchiveReader.readEntries(file, passwords)
+            } else {
+                throw e
             }
         }
     }
 
     @Throws(IOException::class)
     fun newInputStream(file: Path, passwords: List<String>, entry: ReadArchive.Entry): InputStream? {
+        val fileNameLower = file.fileName?.toString()?.lowercase().orEmpty()
+        val isRarOr7z = fileNameLower.endsWith(".rar") || fileNameLower.endsWith(".7z")
+        if (entry.isEncrypted && isRarOr7z) {
+            return SevenZipArchiveReader.newInputStream(file, passwords, entry)
+        }
         val charset = archiveFileNameCharset
-        val (archive, closeable) = openArchive(file, passwords)
+        val (archive, closeable) = try {
+            openArchive(file, passwords)
+        } catch (e: me.zhanghai.android.libarchive.ArchiveException) {
+            if (e.isUnsupportedEncryption()) {
+                return SevenZipArchiveReader.newInputStream(file, passwords, entry)
+            }
+            throw e
+        }
         var successful = false
         return try {
             while (true) {
                 val currentEntry = archive.readEntry(charset) ?: break
                 if (currentEntry.name != entry.name) {
                     continue
+                }
+                if (currentEntry.isEncrypted && isRarOr7z) {
+                    closeable.close()
+                    return SevenZipArchiveReader.newInputStream(file, passwords, entry)
                 }
                 successful = true
                 break
@@ -119,9 +144,16 @@ object ArchiveReader {
             } else {
                 null
             }
+        } catch (e: me.zhanghai.android.libarchive.ArchiveException) {
+            if (e.isUnsupportedEncryption()) {
+                runCatching { closeable.close() }
+                SevenZipArchiveReader.newInputStream(file, passwords, entry)
+            } else {
+                throw e
+            }
         } finally {
             if (!successful) {
-                closeable.close()
+                runCatching { closeable.close() }
             }
         }
     }

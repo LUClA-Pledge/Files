@@ -57,6 +57,9 @@ class CloudDriveStorage(
         CloudDriveType.UC -> context.getString(R.string.storage_uc_drive_default_name)
         CloudDriveType.PAN123 -> context.getString(R.string.storage_pan123_drive_default_name)
         CloudDriveType.GUANGYA -> context.getString(R.string.storage_guangya_drive_default_name)
+        CloudDriveType.ALIYUN -> context.getString(R.string.storage_aliyun_drive_default_name)
+        CloudDriveType.LANZOU -> context.getString(R.string.storage_lanzou_drive_default_name)
+        CloudDriveType.TIANYI -> context.getString(R.string.storage_tianyi_drive_default_name)
     }
 
     override val description: String

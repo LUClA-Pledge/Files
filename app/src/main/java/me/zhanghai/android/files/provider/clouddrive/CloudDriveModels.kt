@@ -17,7 +17,10 @@ enum class CloudDriveType(val schemeTag: String, val rootId: String) {
     QUARK("quark", "0"),
     UC("uc", "0"),
     PAN123("pan123", "0"),
-    GUANGYA("guangya", "")
+    GUANGYA("guangya", ""),
+    ALIYUN("aliyun", "root"),
+    LANZOU("lanzou", "-1"),
+    TIANYI("tianyi", "root")
 }
 
 @Parcelize

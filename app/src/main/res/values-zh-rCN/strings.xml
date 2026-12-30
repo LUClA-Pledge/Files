@@ -919,6 +919,8 @@
     <string name="storage_google_drive_auth_cancelled">已取消 Google Drive 授权</string>
     <string name="storage_google_drive_setup_hint">通过 Google Play Services 授权。请确保已在 Google Cloud Console 为包名 %1$s 及当前签名 SHA-1 添加了 Android OAuth 客户端。</string>
 
+    <string name="storage_add_storage_cloud_drives">云盘</string>
+
     <string name="storage_add_storage_quark_drive">夸克网盘</string>
     <string name="storage_quark_drive_default_name">夸克网盘</string>
     <string name="storage_edit_quark_drive_title_add">添加夸克网盘</string>
@@ -938,6 +940,25 @@
     <string name="storage_guangya_drive_default_name">光鸭云盘</string>
     <string name="storage_edit_guangya_drive_title_add">添加光鸭云盘</string>
     <string name="storage_edit_guangya_drive_title_edit">编辑光鸭云盘</string>
+
+    <string name="storage_add_storage_aliyun_drive">阿里云盘</string>
+    <string name="storage_aliyun_drive_default_name">阿里云盘</string>
+    <string name="storage_edit_aliyun_drive_title_add">添加阿里云盘</string>
+    <string name="storage_edit_aliyun_drive_title_edit">编辑阿里云盘</string>
+
+    <string name="storage_add_storage_lanzou_drive">蓝奏云</string>
+    <string name="storage_lanzou_drive_default_name">蓝奏云</string>
+    <string name="storage_edit_lanzou_drive_title_add">添加蓝奏云</string>
+    <string name="storage_edit_lanzou_drive_title_edit">编辑蓝奏云</string>
+
+    <string name="storage_add_storage_tianyi_drive">天翼云盘</string>
+    <string name="storage_tianyi_drive_default_name">天翼云盘</string>
+    <string name="storage_edit_tianyi_drive_title_add">添加天翼云盘</string>
+    <string name="storage_edit_tianyi_drive_title_edit">编辑天翼云盘</string>
+
+    <string name="storage_cloud_drive_aliyun_token_hint">粘贴阿里云盘 refresh_token 或 access_token</string>
+    <string name="storage_cloud_drive_lanzou_cookie_hint">粘贴蓝奏云 Cookie（需包含 phpdisk_info= 和 ylogin=）</string>
+    <string name="storage_cloud_drive_tianyi_cookie_hint">粘贴天翼云盘 Cookie（需包含 COOKIE_LOGIN_USER=）</string>
 
     <string name="storage_cloud_drive_account_label">已连接账号</string>
     <string name="storage_cloud_drive_tab_web_login">网页登录</string>

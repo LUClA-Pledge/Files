@@ -14,18 +14,36 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
 
-// See also libarchive/archive_platform.h .
-private const val ARCHIVE_ERRNO_MISC = -1
+fun ArchiveException.isPasswordError(): Boolean {
+    val msg = message ?: return false
+    return msg == ArchivePasswordRequiredException.INCORRECT_PASSWORD_REASON ||
+        msg == "Passphrase required for this entry" ||
+        msg.contains("passphrase", ignoreCase = true) ||
+        msg.contains("incorrect password", ignoreCase = true)
+}
+
+fun ArchiveException.isUnsupportedEncryption(): Boolean {
+    val msg = message ?: return false
+    return msg == "The archive header is encrypted, but currently not supported" ||
+        msg.contains("Reading encrypted data is not currently supported", ignoreCase = true) ||
+        msg.contains("Encryption is not supported", ignoreCase = true) ||
+        msg.contains("Encrypted file is unsupported", ignoreCase = true) ||
+        msg.contains("header is encrypted", ignoreCase = true)
+}
 
 fun ArchiveException.toFileSystemOrInterruptedIOException(file: Path): IOException =
     when {
         // See also ReadArchive.toArchiveException .
         code == OsConstants.EINTR -> InterruptedIOException(message)
         // See also libarchive/archive_read_support_format_zip.c .
-        code == ARCHIVE_ERRNO_MISC && (
-            message == ArchivePasswordRequiredException.INCORRECT_PASSWORD_REASON ||
-                message == "Passphrase required for this entry"
-        ) -> ArchivePasswordRequiredException(file, message)
+        isPasswordError() -> ArchivePasswordRequiredException(
+            file,
+            if (message?.contains("incorrect", ignoreCase = true) == true) {
+                ArchivePasswordRequiredException.INCORRECT_PASSWORD_REASON
+            } else {
+                message
+            }
+        )
         // See also libarchive/archive_read_support_format_7zip.c .
         message == "The archive header is encrypted, but currently not supported" ->
             ArchiveHeaderEncryptedException(file.toString(), message)

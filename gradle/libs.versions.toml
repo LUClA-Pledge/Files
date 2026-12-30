@@ -89,6 +89,7 @@ zhanghai-appiconloader = { module = "me.zhanghai.android.appiconloader:appiconlo
 zhanghai-libarchive = { module = "me.zhanghai.android.libarchive:library", version = "1.1.7" }
 zhanghai-libselinux = { module = "me.zhanghai.android.libselinux:library", version = "2.1.1" }
 zhanghai-retrofile = { module = "me.zhanghai.android.retrofile:library", version = "1.2.0" }
+sevenzipjbinding = { module = "com.sorrowblue.sevenzipjbinding:7-Zip-JBinding-4Android", version = "16.02-2.4" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

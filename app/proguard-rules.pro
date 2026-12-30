@@ -54,3 +54,11 @@
 
 # SMBJ-RPC
 -dontwarn java.rmi.UnmarshalException
+
+# 7-Zip-JBinding (JNI callbacks)
+-keep class net.sf.sevenzipjbinding.** { *; }
+
+# WebView JS bridge
+-keepclassmembers class me.zhanghai.android.files.storage.CloudAuthJsBridge {
+    @android.webkit.JavascriptInterface <methods>;
+}

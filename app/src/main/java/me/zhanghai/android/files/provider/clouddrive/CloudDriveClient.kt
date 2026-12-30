@@ -49,11 +49,22 @@ internal object CloudDriveClient {
         authenticator?.updateCredentials(auth, newCreds)
     }
 
+    private val aliyunBackend = AliyunDriveBackend(httpClient) { auth, newCreds ->
+        authenticator?.updateCredentials(auth, newCreds)
+    }
+
+    private val lanzouBackend = LanzouBackend(httpClient)
+
+    private val tianyiBackend = TianyiBackend(httpClient)
+
     private fun backendFor(driveType: CloudDriveType): CloudDriveBackend = when (driveType) {
         CloudDriveType.QUARK -> quarkBackend
         CloudDriveType.UC -> ucBackend
         CloudDriveType.PAN123 -> pan123Backend
         CloudDriveType.GUANGYA -> guangYaBackend
+        CloudDriveType.ALIYUN -> aliyunBackend
+        CloudDriveType.LANZOU -> lanzouBackend
+        CloudDriveType.TIANYI -> tianyiBackend
     }
 
     private data class CachedNode(val node: CloudNode, val cachedAt: Long)

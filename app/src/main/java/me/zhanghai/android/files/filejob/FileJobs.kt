@@ -251,30 +251,45 @@ private fun FileJob.throwIfInterrupted() {
 private fun FileJob.scan(sources: List<Path?>, @PluralsRes notificationTitleRes: Int): ScanInfo {
     val scanInfo = ScanInfo()
     for (source in sources) {
-        Files.walkFileTree(source, object : SimpleFileVisitor<Path>() {
-            @Throws(IOException::class)
-            override fun preVisitDirectory(
-                directory: Path,
-                attributes: BasicFileAttributes
-            ): FileVisitResult {
-                scanPath(attributes, scanInfo, notificationTitleRes)
-                throwIfInterrupted()
-                return FileVisitResult.CONTINUE
-            }
+        var retry: Boolean
+        do {
+            retry = false
+            try {
+                Files.walkFileTree(source, object : SimpleFileVisitor<Path>() {
+                    @Throws(IOException::class)
+                    override fun preVisitDirectory(
+                        directory: Path,
+                        attributes: BasicFileAttributes
+                    ): FileVisitResult {
+                        scanPath(attributes, scanInfo, notificationTitleRes)
+                        throwIfInterrupted()
+                        return FileVisitResult.CONTINUE
+                    }
 
-            @Throws(IOException::class)
-            override fun visitFile(file: Path, attributes: BasicFileAttributes): FileVisitResult {
-                scanPath(attributes, scanInfo, notificationTitleRes)
-                throwIfInterrupted()
-                return FileVisitResult.CONTINUE
-            }
+                    @Throws(IOException::class)
+                    override fun visitFile(file: Path, attributes: BasicFileAttributes): FileVisitResult {
+                        scanPath(attributes, scanInfo, notificationTitleRes)
+                        throwIfInterrupted()
+                        return FileVisitResult.CONTINUE
+                    }
 
-            @Throws(IOException::class)
-            override fun visitFileFailed(file: Path, exception: IOException): FileVisitResult {
-                // TODO: Prompt retry, skip, skip-all or abort.
-                return super.visitFileFailed(file, exception)
+                    @Throws(IOException::class)
+                    override fun visitFileFailed(file: Path, exception: IOException): FileVisitResult {
+                        if (exception is UserActionRequiredException) {
+                            throw exception
+                        }
+                        // TODO: Prompt retry, skip, skip-all or abort.
+                        return super.visitFileFailed(file, exception)
+                    }
+                })
+            } catch (e: UserActionRequiredException) {
+                if (showUserAction(e)) {
+                    retry = true
+                } else {
+                    throw InterruptedIOException().apply { initCause(e) }
+                }
             }
-        })
+        } while (retry)
     }
     postScanNotification(scanInfo, notificationTitleRes)
     return scanInfo
@@ -295,9 +310,25 @@ private fun FileJob.scan(
         return scan(source, notificationTitleRes)
     }
     val scanInfo = ScanInfo()
-    val attributes = source.readAttributes(
-        BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS
-    )
+    var retry: Boolean
+    val attributes = run {
+        var result: BasicFileAttributes? = null
+        do {
+            retry = false
+            try {
+                result = source.readAttributes(
+                    BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS
+                )
+            } catch (e: UserActionRequiredException) {
+                if (showUserAction(e)) {
+                    retry = true
+                } else {
+                    throw InterruptedIOException().apply { initCause(e) }
+                }
+            }
+        } while (retry)
+        result!!
+    }
     scanPath(attributes, scanInfo, notificationTitleRes)
     throwIfInterrupted()
     return scanInfo

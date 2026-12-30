@@ -20,7 +20,10 @@ import me.zhanghai.android.files.util.showToast
 
 class SaveAsActivity : ComponentActivity() {
     private val createFileLauncher =
-        registerForActivityResult(FileListActivity.CreateFileContract(), ::onCreateFileResult)
+        registerForActivityResult(
+            FileListActivity.CreateFileContract(skipCreateEmptyFile = true),
+            ::onCreateFileResult
+        )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

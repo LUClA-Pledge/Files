@@ -258,6 +258,7 @@ dependencies {
     implementation(libs.zhanghai.libarchive)
     implementation(libs.zhanghai.libselinux)
     implementation(libs.zhanghai.retrofile)
+    implementation(libs.sevenzipjbinding)
 
     baselineProfile(project(":baselineprofile"))
 

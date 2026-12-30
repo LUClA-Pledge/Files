@@ -28,6 +28,7 @@ import me.zhanghai.android.files.R
 import me.zhanghai.android.files.app.AppActivity
 import me.zhanghai.android.files.provider.archive.archiveAddPassword
 import me.zhanghai.android.files.provider.archive.archiveFile
+import me.zhanghai.android.files.provider.archive.archiveRefresh
 import me.zhanghai.android.files.ui.FormPasswordField
 import me.zhanghai.android.files.ui.rememberFormFieldState
 import me.zhanghai.android.files.util.ParcelableArgs
@@ -58,6 +59,7 @@ class ArchivePasswordDialogActivity : AppActivity() {
                 passwordField.errorRes = R.string.file_action_archive_password_error_empty
             } else {
                 args.path.archiveAddPassword(password)
+                args.path.archiveRefresh()
                 notifyListenerOnce(true)
                 finish()
             }
@@ -83,11 +85,11 @@ class ArchivePasswordDialogActivity : AppActivity() {
                         modifier = Modifier.padding(top = 16.dp),
                         onKeyboardAction = { confirm() }
                     )
+                    LaunchedEffect(passwordField) { passwordField.focusRequester.requestFocus() }
                 }
             },
             properties = DialogProperties(dismissOnClickOutside = false)
         )
-        LaunchedEffect(passwordField) { passwordField.focusRequester.requestFocus() }
     }
 
     override fun onDestroy() {

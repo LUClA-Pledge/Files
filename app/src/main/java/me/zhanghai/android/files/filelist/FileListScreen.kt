@@ -142,7 +142,11 @@ import me.zhanghai.android.files.music.rememberMusicController
 import me.zhanghai.android.files.navigation.NAVIGATION_DRAWER_WIDTH
 import me.zhanghai.android.files.navigation.NavigationDrawerContent
 import me.zhanghai.android.files.navigation.NavigationModalDrawer
+import me.zhanghai.android.files.fileaction.ArchivePasswordDialogActivity
 import me.zhanghai.android.files.provider.archive.ArchiveHeaderEncryptedException
+import me.zhanghai.android.files.provider.archive.ArchivePasswordRequiredException
+import me.zhanghai.android.files.util.createIntent
+import me.zhanghai.android.files.util.putArgs
 import me.zhanghai.android.files.settings.Settings
 import me.zhanghai.android.files.storage.StorageVolumeList
 import me.zhanghai.android.files.ui.ActionButton
@@ -1144,6 +1148,8 @@ private val Throwable.errorMessageRes: Int
             R.string.file_list_error_permission_denied
         findCauseByClass<ArchiveHeaderEncryptedException>() != null ->
             R.string.file_list_error_archive_header_encrypted
+        findCauseByClass<ArchivePasswordRequiredException>() != null ->
+            R.string.file_action_archive_password_title
         else -> R.string.file_list_error_unknown
     }
 
@@ -1269,6 +1275,31 @@ private fun FileListContent(
         ) {
             CircularProgressIndicator()
         }
+        val passwordException = (fileListStateful as? Failure)
+            ?.throwable
+            ?.findCauseByClass<ArchivePasswordRequiredException>()
+        val context = LocalContext.current
+        var promptedException by remember { mutableStateOf<ArchivePasswordRequiredException?>(null) }
+        fun launchPasswordPrompt(exception: ArchivePasswordRequiredException) {
+            context.startActivity(
+                ArchivePasswordDialogActivity::class.createIntent().putArgs(
+                    ArchivePasswordDialogActivity.Args(
+                        currentPath,
+                        exception.message == ArchivePasswordRequiredException.INCORRECT_PASSWORD_REASON
+                    ) { successful ->
+                        if (successful) {
+                            controller.refresh()
+                        }
+                    }
+                )
+            )
+        }
+        LaunchedEffect(passwordException) {
+            if (passwordException != null && promptedException !== passwordException) {
+                promptedException = passwordException
+                launchPasswordPrompt(passwordException)
+            }
+        }
         val errorRes = (fileListStateful as? Failure)?.throwable?.errorMessageRes
             ?.takeIf { !hasFiles }
         AnimatedContent(
@@ -1279,7 +1310,16 @@ private fun FileListContent(
             transitionSpec = { fadeIn() togetherWith fadeOut() }
         ) {
             if (it != null) {
-                FileListMessage(R.drawable.error_icon_240dp, stringResource(it))
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    FileListMessage(R.drawable.error_icon_240dp, stringResource(it))
+                    if (passwordException != null) {
+                        androidx.compose.material3.TextButton(
+                            onClick = { launchPasswordPrompt(passwordException) }
+                        ) {
+                            Text(stringResource(R.string.file_action_archive_password_title))
+                        }
+                    }
+                }
             }
         }
         AnimatedVisibility(

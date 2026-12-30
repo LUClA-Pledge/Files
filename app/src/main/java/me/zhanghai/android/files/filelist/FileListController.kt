@@ -963,7 +963,11 @@ class FileListController(
     }
 
     private fun pickPaths(paths: LinkedHashSet<Path>) {
-        if (viewModel.pickOptions!!.mode != PickOptions.Mode.CREATE_FILE) {
+        val pickOptions = viewModel.pickOptions!!
+        if (pickOptions.mode != PickOptions.Mode.CREATE_FILE ||
+            pickOptions.skipCreateEmptyFile ||
+            paths.singleOrNull()?.toUri()?.scheme == "clouddrive"
+        ) {
             finishPicking(paths)
             return
         }
