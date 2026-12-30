@@ -202,6 +202,12 @@ object RemoteStorageQuotaManager {
         }
     }
 
+    fun invalidateAndRefresh(storage: Storage) {
+        lastFailureMillis.remove(storage.id)
+        _quotasFlow.update { it - storage.id }
+        refreshEnabledStorages(listOf(storage), force = true)
+    }
+
     fun refreshEnabledStorages(storages: List<Storage>, force: Boolean = false) {
         val masterEnabled = Settings.REMOTE_STORAGE_QUOTA_ENABLED.value
         if (!masterEnabled) return

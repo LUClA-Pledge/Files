@@ -163,6 +163,7 @@ private fun EditCloudDriveScreen(
                 )
                 Storages.addOrReplace(saved)
                 CloudDriveClient.invalidateCache(authority)
+                RemoteStorageQuotaManager.invalidateAndRefresh(saved)
                 onFinish()
             } catch (e: Exception) {
                 errorMessage = e.message ?: e.toString()
@@ -195,18 +196,18 @@ private fun EditCloudDriveScreen(
                     ?: accountInfo.displayName.ifBlank { accountInfo.accountId }
                 val authority = CloudDriveAuthority(driveType, key)
                 CloudDriveStorageAuthenticator.updateCredentials(authority, updatedCreds)
-                Storages.addOrReplace(
-                    CloudDriveStorage(
-                        id = storage?.id,
-                        customName = nameField.text.takeIfNotEmpty(),
-                        authority = authority,
-                        token = updatedCreds.token,
-                        refreshToken = updatedCreds.refreshToken,
-                        deviceId = updatedCreds.deviceId,
-                        deviceSign = updatedCreds.deviceSign
-                    )
+                val saved = CloudDriveStorage(
+                    id = storage?.id,
+                    customName = nameField.text.takeIfNotEmpty(),
+                    authority = authority,
+                    token = updatedCreds.token,
+                    refreshToken = updatedCreds.refreshToken,
+                    deviceId = updatedCreds.deviceId,
+                    deviceSign = updatedCreds.deviceSign
                 )
+                Storages.addOrReplace(saved)
                 CloudDriveClient.invalidateCache(authority)
+                RemoteStorageQuotaManager.invalidateAndRefresh(saved)
                 onFinish()
             } catch (e: Exception) {
                 errorMessage = e.message ?: e.toString()
@@ -455,6 +456,7 @@ private fun EditCloudDriveScreen(
                                 deviceSign = deviceSignState.ifBlank { storage.deviceSign }
                             )
                             Storages.addOrReplace(updated)
+                            RemoteStorageQuotaManager.invalidateAndRefresh(updated)
                             onFinish()
                         },
                         enabled = !isBusy
@@ -682,7 +684,8 @@ private fun CloudDriveWebLoginDialog(
         CloudDriveType.GUANGYA -> "https://www.guangyapan.com/"
         CloudDriveType.ALIYUN -> "https://www.alipan.com/drive/home"
         CloudDriveType.LANZOU -> "https://pc.woozooo.com/account.php?action=login"
-        CloudDriveType.TIANYI -> "https://cloud.189.cn/web/login.html"
+        CloudDriveType.TIANYI ->
+            "https://cloud.189.cn/api/portal/loginUrl.action?redirectURL=https%3A%2F%2Fcloud.189.cn%2Fweb%2Fredirect.html"
     }
     val cookieDomains = when (driveType) {
         CloudDriveType.QUARK -> listOf("https://pan.quark.cn", "https://drive-pc.quark.cn")
