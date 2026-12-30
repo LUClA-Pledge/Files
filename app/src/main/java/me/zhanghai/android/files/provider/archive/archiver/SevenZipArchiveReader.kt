@@ -48,6 +48,9 @@ internal object SevenZipArchiveReader {
                 throw IOException(e.message ?: "Failed to open archive", e)
             }
             val count = inArchive.numberOfItems
+            if (count < 0) {
+                throw IOException("Invalid archive entry count: $count")
+            }
             if (count > ArchiveReader.MAX_ARCHIVE_ENTRIES) {
                 throw IOException("Archive contains too many entries ($count > ${ArchiveReader.MAX_ARCHIVE_ENTRIES})")
             }
@@ -138,6 +141,9 @@ internal object SevenZipArchiveReader {
             }
 
             val maxExtractBytes = computeSafeExtractLimit(extractDir)
+            if (maxExtractBytes <= 0L) {
+                throw IOException("Insufficient cache space to extract archive entry")
+            }
             val extractCallback = SingleFileExtractCallback(tempFile, password, maxExtractBytes)
             try {
                 inArchive.extract(intArrayOf(targetIndex), false, extractCallback)
@@ -156,6 +162,11 @@ internal object SevenZipArchiveReader {
                 extractCallback.closeOutStream()
             }
 
+            if (extractCallback.sizeLimitExceeded) {
+                throw IOException(
+                    "Archive entry exceeds safe extraction size limit ($maxExtractBytes bytes)"
+                )
+            }
             val result = extractCallback.operationResult
             if (result != ExtractOperationResult.OK) {
                 if (result == ExtractOperationResult.WRONG_PASSWORD ||
@@ -167,8 +178,9 @@ internal object SevenZipArchiveReader {
                 throw IOException("Archive extract failed: $result")
             }
 
+            val stream = DeletingFileInputStream(tempFile)
             keepTempFile = true
-            return DeletingFileInputStream(tempFile)
+            return stream
         } finally {
             runCatching { inArchive?.close() }
             runCatching { closeable.close() }
@@ -219,8 +231,11 @@ internal object SevenZipArchiveReader {
             return SeekableByteChannelInStream(channel) to channel
         }
         val cacheDir = File(application.cacheDir, "archive_stage").apply { mkdirs() }
-        val tempFile = File(cacheDir, "${UUID.randomUUID()}.arc")
         val maxStageBytes = computeSafeExtractLimit(cacheDir)
+        if (maxStageBytes <= 0L) {
+            throw IOException("Insufficient cache space to stage archive")
+        }
+        val tempFile = File(cacheDir, "${UUID.randomUUID()}.arc")
         var ok = false
         try {
             file.newInputStream().use { input ->
@@ -268,16 +283,18 @@ internal object SevenZipArchiveReader {
         }
     }
 
-    private fun computeSafeExtractLimit(dir: File): Long {
-        val usable = runCatching { dir.usableSpace }.getOrDefault(0L)
-        if (usable <= 0L) return MAX_EXTRACT_BYTES
-        val availableBudget = (usable - DISK_HEADROOM_BYTES).coerceAtLeast(MIN_EXTRACT_BUDGET_BYTES)
-        return availableBudget.coerceAtMost(MAX_EXTRACT_BYTES)
+    internal fun computeSafeExtractLimitForUsableSpace(usableBytes: Long): Long {
+        if (usableBytes <= DISK_HEADROOM_BYTES) return 0L
+        return (usableBytes - DISK_HEADROOM_BYTES).coerceAtMost(MAX_EXTRACT_BYTES)
     }
 
-    private const val MAX_EXTRACT_BYTES = 4L * 1024 * 1024 * 1024
-    private const val MIN_EXTRACT_BUDGET_BYTES = 64L * 1024 * 1024
-    private const val DISK_HEADROOM_BYTES = 64L * 1024 * 1024
+    private fun computeSafeExtractLimit(dir: File): Long {
+        val usable = runCatching { dir.usableSpace }.getOrDefault(0L)
+        return computeSafeExtractLimitForUsableSpace(usable)
+    }
+
+    internal const val MAX_EXTRACT_BYTES = 4L * 1024 * 1024 * 1024
+    internal const val DISK_HEADROOM_BYTES = 64L * 1024 * 1024
 
     private class SingleFileExtractCallback(
         private val outputFile: File,

@@ -202,8 +202,15 @@ class ReadArchive : Closeable {
     @Throws(ArchiveException::class)
     fun newDataInputStream(): InputStream = DataInputStream()
 
+    @Volatile
+    private var closed = false
+
     @Throws(ArchiveException::class)
     override fun close() {
+        synchronized(this) {
+            if (closed) return
+            closed = true
+        }
         Archive.readFree(archive)
     }
 

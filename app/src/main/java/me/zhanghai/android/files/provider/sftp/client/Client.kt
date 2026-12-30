@@ -404,6 +404,20 @@ object Client {
         "/var/lib/docker", "/var/lib/containerd", "/var/snap"
     )
 
+    fun invalidateHost(host: String, port: Int) {
+        val targetId = SftpHostKeyStore.hostKeyId(host, port)
+        synchronized(clients) {
+            val iterator = clients.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (SftpHostKeyStore.hostKeyId(entry.key.host, entry.key.port) == targetId) {
+                    entry.value.closeSafe()
+                    iterator.remove()
+                }
+            }
+        }
+    }
+
     private fun invalidateClient(authority: Authority) {
         synchronized(clients) {
             clients.remove(authority)?.closeSafe()

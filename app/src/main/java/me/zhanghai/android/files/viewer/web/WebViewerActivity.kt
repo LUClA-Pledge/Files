@@ -154,14 +154,18 @@ private fun WebViewerScreen(path: Path?, uri: Uri?, mimeType: String) {
     }
     val isReadingDoc = mode.isReadingDoc
 
-    // Keep network access OFF by default so untrusted HTML cannot exfiltrate sibling files
-    // over the network. Local HTML keeps JS enabled for offline interactive pages, whereas
-    // external content:// HTML starts with both JS and network disabled until explicitly allowed.
+    // Local HTML pages (including WebGL/Three.js, interactive charts and single-file apps)
+    // commonly rely on JS modules and external CDNs, so keep both enabled by default for local
+    // files (sibling access is already guarded against symlink escape and restricted to static
+    // web assets). External content:// HTML and reading docs stay script-free and offline by
+    // default until explicitly enabled.
     val isLocalFile = path != null
     var enableJs by rememberSaveable(isReadingDoc, isLocalFile) {
         mutableStateOf(!isReadingDoc && isLocalFile)
     }
-    var allowNetwork by rememberSaveable(isReadingDoc, isLocalFile) { mutableStateOf(false) }
+    var allowNetwork by rememberSaveable(isReadingDoc, isLocalFile) {
+        mutableStateOf(!isReadingDoc && isLocalFile)
+    }
     var isFullscreen by rememberSaveable(isReadingDoc) {
         mutableStateOf(!isReadingDoc && Settings.HTML_VIEWER_FULLSCREEN.value)
     }

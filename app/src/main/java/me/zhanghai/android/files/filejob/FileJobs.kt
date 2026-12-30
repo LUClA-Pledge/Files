@@ -1864,6 +1864,7 @@ class SetFileModeJob(
                 )
             }
         ) { file, attributes ->
+            lastEffectiveMode = mode
             // The file may actually be a directory if we are not entering it.
             val effectiveMode = if (!attributes.isDirectory) getFileMode(file, attributes) else mode
             lastEffectiveMode = effectiveMode

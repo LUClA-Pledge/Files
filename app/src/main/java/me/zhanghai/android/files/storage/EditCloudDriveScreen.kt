@@ -153,7 +153,7 @@ private fun CloudDriveType.uiSpec(): CloudDriveUiSpec = when (this) {
         WEB_AND_IMPORT, R.string.storage_edit_tianyi_drive_title_add, R.string.storage_edit_tianyi_drive_title_edit,
         R.string.storage_tianyi_drive_default_name, R.string.storage_cloud_drive_cookie_label, R.string.storage_cloud_drive_tianyi_cookie_hint,
         "https://cloud.189.cn/api/portal/loginUrl.action?redirectURL=https%3A%2F%2Fcloud.189.cn%2Fweb%2Fredirect.html",
-        listOf("https://cloud.189.cn", "https://api.cloud.189.cn")
+        listOf("https://cloud.189.cn", "https://api.cloud.189.cn", "https://open.e.189.cn", "https://e.189.cn")
     )
 }
 
@@ -399,6 +399,7 @@ private fun EditCloudDriveScreen(
         CloudDriveWebLoginDialog(
             driveType = driveType,
             spec = spec,
+            previousToken = tokenInput.ifBlank { storage?.token.orEmpty() },
             onDismiss = { showWebLoginDialog = false },
             onCredentialsCaptured = { captured ->
                 showWebLoginDialog = false
@@ -468,11 +469,41 @@ private const val GUANGYA_STORAGE_SCAN_JS =
 private const val DESKTOP_SPOOF_SCRIPT =
     "(function(){try{Object.defineProperty(navigator,'platform',{get:function(){return 'Win32';},configurable:true});Object.defineProperty(navigator,'maxTouchPoints',{get:function(){return 0;},configurable:true});Object.defineProperty(navigator,'userAgentData',{get:function(){return{brands:[{brand:'Chromium',version:'131'},{brand:'Google Chrome',version:'131'},{brand:'Not_A Brand',version:'24'}],mobile:false,platform:'Windows',getHighEntropyValues:function(){return Promise.resolve({platform:'Windows',mobile:false});}};},configurable:true});}catch(e){}})();"
 
+private fun extractCookieValue(cookie: String, name: String): String =
+    cookie.split(';').firstNotNullOfOrNull { part ->
+        val idx = part.indexOf('=')
+        if (idx > 0 && part.substring(0, idx).trim().equals(name, ignoreCase = true)) {
+            part.substring(idx + 1).trim()
+        } else {
+            null
+        }
+    }.orEmpty()
+
+private fun clearWebCookiesForDomains(domains: List<String>, extraKeys: List<String>) {
+    val cm = CookieManager.getInstance()
+    for (domain in domains) {
+        val existingKeys = cm.getCookie(domain).orEmpty()
+            .split(';')
+            .mapNotNull { it.substringBefore('=').trim().takeIf { k -> k.isNotEmpty() } }
+        val host = runCatching { URI(domain).host.orEmpty() }.getOrDefault("")
+        val parentDomain = host.split('.').takeIf { it.size >= 2 }
+            ?.takeLast(2)?.joinToString(".")?.let { ".$it" }.orEmpty()
+        for (key in (existingKeys + extraKeys).distinct()) {
+            cm.setCookie(domain, "$key=; Max-Age=0; path=/")
+            if (parentDomain.isNotEmpty()) {
+                cm.setCookie(domain, "$key=; Max-Age=0; path=/; domain=$parentDomain")
+            }
+        }
+    }
+    cm.flush()
+}
+
 @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 @Composable
 private fun CloudDriveWebLoginDialog(
     driveType: CloudDriveType,
     spec: CloudDriveUiSpec,
+    previousToken: String,
     onDismiss: () -> Unit,
     onCredentialsCaptured: (CloudCredentials) -> Unit
 ) {
@@ -481,9 +512,22 @@ private fun CloudDriveWebLoginDialog(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var delivered by remember { mutableStateOf(false) }
     val lastLoadedUrl = remember(spec.loginUrl) { AtomicReference(spec.loginUrl) }
+    val previousTianyiUserCookie = remember(previousToken) {
+        extractCookieValue(previousToken, "COOKIE_LOGIN_USER")
+    }
 
-    fun deliverOnce(creds: CloudCredentials) {
+    fun isStaleAutoCapture(capturedToken: String): Boolean {
+        if (previousToken.isBlank()) return false
+        if (capturedToken.trim() == previousToken.trim()) return true
+        if (driveType == CloudDriveType.TIANYI && previousTianyiUserCookie.isNotEmpty()) {
+            return extractCookieValue(capturedToken, "COOKIE_LOGIN_USER") == previousTianyiUserCookie
+        }
+        return false
+    }
+
+    fun deliverOnce(creds: CloudCredentials, manual: Boolean = false) {
         if (delivered || creds.token.isBlank()) return
+        if (!manual && isStaleAutoCapture(creds.token)) return
         delivered = true
         onCredentialsCaptured(creds)
     }
@@ -495,7 +539,8 @@ private fun CloudDriveWebLoginDialog(
             CloudDriveType.PAN123 -> wv.evaluateJavascript(
                 "(function(){try{return localStorage.getItem('authorToken')||'';}catch(e){return '';}})()"
             ) { raw ->
-                unquoteJsString(raw).takeIf { it.isNotBlank() && it != "null" }?.let { deliverOnce(CloudCredentials(it)) }
+                unquoteJsString(raw).takeIf { it.isNotBlank() && it != "null" }
+                    ?.let { deliverOnce(CloudCredentials(it), manual) }
             }
             CloudDriveType.GUANGYA, CloudDriveType.ALIYUN -> {
                 if (driveType == CloudDriveType.GUANGYA) {
@@ -523,7 +568,8 @@ private fun CloudDriveWebLoginDialog(
                                     refreshToken = refresh,
                                     deviceId = obj.optString("device_id"),
                                     deviceSign = obj.optString("device_sign")
-                                )
+                                ),
+                                manual = manual
                             )
                         }
                     }
@@ -540,7 +586,7 @@ private fun CloudDriveWebLoginDialog(
                     CloudDriveType.TIANYI -> TianyiBackend.isValidCookie(cookie)
                     else -> if (manual) QuarkUcCookieUtil.isValidCookie(cookie) else QuarkUcCookieUtil.hasFullSession(cookie)
                 }
-                if (ready) deliverOnce(CloudCredentials(token = cookie))
+                if (ready) deliverOnce(CloudCredentials(token = cookie), manual)
             }
         }
     }
@@ -589,6 +635,15 @@ private fun CloudDriveWebLoginDialog(
                         }
                         CookieManager.getInstance().setAcceptCookie(true)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        // Clear stale cookies for this drive's domains before loading the login page
+                        // so expired sessions (e.g. Tianyi COOKIE_LOGIN_USER) are not instantly re-captured.
+                        val extraKeys = when (driveType) {
+                            CloudDriveType.TIANYI -> listOf("COOKIE_LOGIN_USER", "SESSION_KEY", "SSON", "JSESSIONID")
+                            CloudDriveType.LANZOU -> listOf("phpdisk_info", "ylogin")
+                            else -> emptyList()
+                        }
+                        clearWebCookiesForDomains(spec.cookieDomains, extraKeys)
+                        clearCache(true)
                         if (driveType == CloudDriveType.GUANGYA) {
                             addJavascriptInterface(
                                 CloudAuthJsBridge({ isGuangYaHost(lastLoadedUrl.get()) }) { a, r, d, s ->

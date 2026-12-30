@@ -17,6 +17,7 @@ import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.spec.X509EncodedKeySpec
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.util.Base64
 import java.util.Locale
 import java.util.UUID
@@ -51,19 +52,23 @@ internal class TianyiBackend(
         if (cookie.isBlank()) throw IOException("Tianyi Cloud Cookie is empty")
         val updated = credentials.copy(token = cookie)
         val json = getJson(USER_BRIEF_URL, updated)
+        val errCode = optNonNullString(json, "errorCode")
         val resCode = json.optInt("res_code", 0)
-        if (resCode != 0 && !json.has("nickname") && !json.has("sessionKey")) {
-            throw IOException(json.optString("res_message").ifBlank { "Tianyi Cookie invalid or expired" })
+        val sessionKey = optNonNullString(json, "sessionKey")
+        val userAccount = optNonNullString(json, "userAccount")
+        val nickname = optNonNullString(json, "nickname")
+        if ((errCode.isNotBlank() && errCode != "0" && !errCode.equals("SUCCESS", ignoreCase = true)) ||
+            resCode != 0 ||
+            (sessionKey.isBlank() && userAccount.isBlank() && nickname.isBlank())
+        ) {
+            val msg = json.optString("errorMsg")
+                .ifBlank { json.optString("res_message") }
+                .ifBlank { "Tianyi Cookie invalid or expired; please re-login" }
+            throw IOException(msg)
         }
-        val uid = json.optString("sessionKey").ifBlank {
-            json.optString("userAccount").ifBlank {
-                Integer.toHexString(cookie.hashCode())
-            }
-        }
-        val nickname = json.optString("nickname").ifBlank {
-            json.optString("userAccount").ifBlank { "Tianyi-$uid" }
-        }
-        return CloudAccountInfo(nickname, uid) to updated
+        val uid = sessionKey.ifBlank { userAccount.ifBlank { Integer.toHexString(cookie.hashCode()) } }
+        val displayName = nickname.ifBlank { userAccount.ifBlank { "Tianyi-$uid" } }
+        return CloudAccountInfo(displayName, uid) to updated
     }
 
     override fun fetchQuota(authority: CloudDriveAuthority, credentials: CloudCredentials): CloudQuotaInfo? {
@@ -134,7 +139,18 @@ internal class TianyiBackend(
                     }
                 }
             }
-            val fileListAO = json.optJSONObject("fileListAO") ?: break
+            val fileListAO = json.optJSONObject("fileListAO")
+            if (fileListAO == null) {
+                val errCode = optNonNullString(json, "errorCode")
+                val resCode = json.optInt("res_code", 0)
+                if ((errCode.isNotBlank() && errCode != "0" && !errCode.equals("SUCCESS", ignoreCase = true)) || resCode != 0) {
+                    val msg = json.optString("errorMsg")
+                        .ifBlank { json.optString("res_message") }
+                        .ifBlank { "Tianyi session expired; please re-login ($errCode/$resCode)" }
+                    throw IOException(msg)
+                }
+                break
+            }
             val folders = fileListAO.optJSONArray("folderList") ?: JSONArray()
             val files = fileListAO.optJSONArray("fileList") ?: JSONArray()
 
@@ -823,14 +839,24 @@ internal class TianyiBackend(
         }
     }
 
+    private fun optNonNullString(json: JSONObject, key: String): String =
+        if (json.isNull(key)) "" else json.optString(key, "").trim()
+
     private fun normalizeCookie(raw: String): String = raw.trim().removePrefix("Cookie:").trim()
 
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
-    private fun parseTime(raw: String): Instant {
-        if (raw.isBlank()) return Instant.EPOCH
+    internal fun parseTime(raw: String): Instant {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return Instant.EPOCH
         return runCatching {
-            Instant.parse(raw.replace(' ', 'T') + if (raw.endsWith("Z")) "" else "Z")
+            val iso = trimmed.replace(' ', 'T')
+            val withZone = when {
+                iso.endsWith("Z") || Regex("[+-]\\d{2}:\\d{2}$").containsMatchIn(iso) -> iso
+                Regex("[+-]\\d{4}$").containsMatchIn(iso) -> iso.dropLast(2) + ":" + iso.takeLast(2)
+                else -> "$iso+08:00"
+            }
+            OffsetDateTime.parse(withZone).toInstant()
         }.getOrDefault(Instant.EPOCH)
     }
 

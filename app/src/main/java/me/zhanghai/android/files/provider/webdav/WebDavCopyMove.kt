@@ -10,7 +10,6 @@ import java8.nio.file.FileAlreadyExistsException
 import java8.nio.file.NoSuchFileException
 import java8.nio.file.StandardCopyOption
 import me.zhanghai.android.files.provider.common.CopyOptions
-import me.zhanghai.android.files.provider.common.SafeReplaceHelper
 import me.zhanghai.android.files.provider.common.copyTo
 import me.zhanghai.android.files.provider.webdav.client.Client
 import me.zhanghai.android.files.provider.webdav.client.isDirectory
@@ -44,40 +43,18 @@ internal object WebDavCopyMove {
             if (!copyOptions.replaceExisting) {
                 throw FileAlreadyExistsException(source.toString(), target.toString(), null)
             }
-        }
-        val targetParent = target.parent
-        val targetName = target.fileName?.toString()
-        val makeBackupPath: (WebDavPath) -> WebDavPath = { existing ->
-            (existing.parent ?: target).resolve(
-                SafeReplaceHelper.uniqueSiblingName(existing.fileName?.toString().orEmpty(), "bak")
-            )
+            try {
+                Client.delete(target)
+            } catch (e: DavException) {
+                throw e.toFileSystemException(target.toString())
+            }
         }
         when {
             sourceResponse.isDirectory -> {
-                SafeReplaceHelper.replaceExistingTargetSafely(
-                    target = target,
-                    targetExists = targetFile != null,
-                    makeBackupPath = makeBackupPath,
-                    rename = { from, to ->
-                        try {
-                            Client.move(from, to)
-                        } catch (e: DavException) {
-                            throw e.toFileSystemException(from.toString(), to.toString())
-                        }
-                    },
-                    delete = { path ->
-                        try {
-                            Client.delete(path)
-                        } catch (e: DavException) {
-                            throw e.toFileSystemException(path.toString())
-                        }
-                    }
-                ) {
-                    try {
-                        Client.makeCollection(target)
-                    } catch (e: DavException) {
-                        throw e.toFileSystemException(target.toString())
-                    }
+                try {
+                    Client.makeCollection(target)
+                } catch (e: DavException) {
+                    throw e.toFileSystemException(target.toString())
                 }
                 copyOptions.progressListener?.invoke(sourceSize)
             }
@@ -97,11 +74,6 @@ internal object WebDavCopyMove {
                         return
                     }
                 }
-                val stagedTarget = if (targetFile != null && targetParent != null && targetName != null) {
-                    targetParent.resolve(SafeReplaceHelper.uniqueSiblingName(targetName, "tmp"))
-                } else {
-                    target
-                }
                 val sourceInputStream = try {
                     Client.get(source)
                 } catch (e: DavException) {
@@ -109,9 +81,9 @@ internal object WebDavCopyMove {
                 }
                 try {
                     val targetOutputStream = try {
-                        Client.put(stagedTarget)
+                        Client.put(target)
                     } catch (e: DavException) {
-                        throw e.toFileSystemException(stagedTarget.toString())
+                        throw e.toFileSystemException(target.toString())
                     }
                     var successful = false
                     try {
@@ -124,11 +96,11 @@ internal object WebDavCopyMove {
                         try {
                             targetOutputStream.close()
                         } catch (e: DavException) {
-                            throw e.toFileSystemException(stagedTarget.toString())
+                            throw e.toFileSystemException(target.toString())
                         } finally {
                             if (!successful) {
                                 try {
-                                    Client.delete(stagedTarget)
+                                    Client.delete(target)
                                 } catch (e: DavException) {
                                     e.printStackTrace()
                                 }
@@ -140,33 +112,6 @@ internal object WebDavCopyMove {
                         sourceInputStream.close()
                     } catch (e: DavException) {
                         throw e.toFileSystemException(source.toString())
-                    }
-                }
-                if (stagedTarget != target) {
-                    try {
-                        SafeReplaceHelper.commitStagedFile(
-                            staged = stagedTarget,
-                            target = target,
-                            targetExists = targetFile != null,
-                            makeBackupPath = makeBackupPath,
-                            rename = { from, to ->
-                                try {
-                                    Client.move(from, to)
-                                } catch (e: DavException) {
-                                    throw e.toFileSystemException(from.toString(), to.toString())
-                                }
-                            },
-                            delete = { path ->
-                                try {
-                                    Client.delete(path)
-                                } catch (e: DavException) {
-                                    throw e.toFileSystemException(path.toString())
-                                }
-                            }
-                        )
-                    } catch (e: Throwable) {
-                        runCatching { Client.delete(stagedTarget) }
-                        throw e
                     }
                 }
             }
@@ -206,43 +151,19 @@ internal object WebDavCopyMove {
             if (!copyOptions.replaceExisting) {
                 throw FileAlreadyExistsException(source.toString(), target.toString(), null)
             }
+            try {
+                Client.delete(target)
+            } catch (e: DavException) {
+                throw e.toFileSystemException(target.toString())
+            }
         }
         var renameSuccessful = false
         try {
-            SafeReplaceHelper.replaceExistingTargetSafely(
-                target = target,
-                targetExists = targetResponse != null,
-                makeBackupPath = { existing ->
-                    (existing.parent ?: target).resolve(
-                        SafeReplaceHelper.uniqueSiblingName(existing.fileName?.toString().orEmpty(), "bak")
-                    )
-                },
-                rename = { from, to ->
-                    try {
-                        Client.move(from, to)
-                    } catch (e: DavException) {
-                        throw e.toFileSystemException(from.toString(), to.toString())
-                    }
-                },
-                delete = { path ->
-                    try {
-                        Client.delete(path)
-                    } catch (e: DavException) {
-                        throw e.toFileSystemException(path.toString())
-                    }
-                }
-            ) {
-                Client.move(source, target)
-            }
+            Client.move(source, target)
             renameSuccessful = true
         } catch (e: DavException) {
             if (copyOptions.atomicMove) {
                 throw e.toFileSystemException(source.toString(), target.toString())
-            }
-            // Ignored.
-        } catch (e: IOException) {
-            if (copyOptions.atomicMove) {
-                throw e
             }
             // Ignored.
         }

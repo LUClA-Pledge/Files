@@ -1,16 +1,15 @@
 package me.zhanghai.android.files.provider.sftp.client
 
+import android.content.Context
 import me.zhanghai.android.files.app.application
 import net.schmizz.sshj.common.Buffer
 import net.schmizz.sshj.common.KeyType
 import net.schmizz.sshj.transport.verification.HostKeyVerifier
-import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.security.PublicKey
 import java.util.Base64
 import java.util.Locale
-import java.util.Properties
 
 class SftpHostKeyChangedException(
     val host: String,
@@ -18,133 +17,74 @@ class SftpHostKeyChangedException(
     val expectedFingerprint: String,
     val actualFingerprint: String
 ) : IOException(
-    "SFTP host key changed for $host:$port! " +
-        "Expected: $expectedFingerprint, Received: $actualFingerprint. " +
-        "Possible MITM attack. If the server was reinstalled, reset the trusted host key in SFTP server settings."
+    "SFTP host key changed for $host:$port! Expected: $expectedFingerprint, Received: $actualFingerprint. " +
+        "Reset the trusted host key in SFTP server settings if the server was reinstalled."
 )
 
 class SftpHostKeyStore(
-    private val storeFileProvider: () -> File
+    private val getEntry: (String) -> String?,
+    private val putEntry: (String, String) -> Unit,
+    private val removeEntry: (String) -> Boolean
 ) {
-    private val lock = Any()
-
-    @Volatile
-    private var cachedProperties: Properties? = null
-
     val verifier: HostKeyVerifier = object : HostKeyVerifier {
-        override fun verify(hostname: String, port: Int, key: PublicKey): Boolean {
-            val algorithm = resolveAlgorithm(key)
-            val fingerprint = computeSha256Fingerprint(key)
-            return verifyOrTrust(hostname, port, algorithm, fingerprint)
-        }
+        override fun verify(hostname: String, port: Int, key: PublicKey): Boolean =
+            verifyOrTrust(hostname, port, resolveAlgorithm(key), computeSha256Fingerprint(key))
 
-        override fun findExistingAlgorithms(hostname: String, port: Int): List<String> {
-            val record = getTrustedRecord(hostname, port) ?: return emptyList()
-            val algorithm = record.substringBefore(' ').takeIf { it.isNotEmpty() } ?: return emptyList()
-            return listOf(algorithm)
-        }
+        override fun findExistingAlgorithms(hostname: String, port: Int): List<String> =
+            getTrustedRecord(hostname, port)?.substringBefore(' ')?.takeIf { it.isNotEmpty() }
+                ?.let(::listOf).orEmpty()
     }
 
-    internal fun verifyOrTrust(
-        hostname: String,
-        port: Int,
-        algorithm: String,
-        fingerprint: String
-    ): Boolean {
+    @Synchronized
+    internal fun verifyOrTrust(hostname: String, port: Int, algorithm: String, fingerprint: String): Boolean {
         val hostId = hostKeyId(hostname, port)
         val entry = "$algorithm $fingerprint"
-        synchronized(lock) {
-            val props = loadLocked()
-            val existing = props.getProperty(hostId)
-            if (existing == null) {
-                props.setProperty(hostId, entry)
-                saveLocked(props)
-                return true
-            }
-            val existingFingerprint = existing.substringAfter(' ', existing)
-            if (existing == entry || existingFingerprint == fingerprint) {
-                if (existing != entry) {
-                    props.setProperty(hostId, entry)
-                    saveLocked(props)
-                }
-                return true
-            }
-            throw SftpHostKeyChangedException(
-                host = hostname,
-                port = port,
-                expectedFingerprint = existing,
-                actualFingerprint = entry
-            )
+        val existing = getEntry(hostId)
+        if (existing == null) {
+            putEntry(hostId, entry)
+            return true
         }
+        if (existing == entry || existing.substringAfter(' ', existing) == fingerprint) {
+            if (existing != entry) putEntry(hostId, entry)
+            return true
+        }
+        throw SftpHostKeyChangedException(hostname, port, existing, entry)
     }
 
-    fun getTrustedRecord(hostname: String, port: Int): String? {
-        val hostId = hostKeyId(hostname, port)
-        synchronized(lock) {
-            return loadLocked().getProperty(hostId)
-        }
-    }
+    @Synchronized
+    fun getTrustedRecord(hostname: String, port: Int): String? = getEntry(hostKeyId(hostname, port))
 
-    fun clearHostKey(hostname: String, port: Int): Boolean {
-        val hostId = hostKeyId(hostname, port)
-        synchronized(lock) {
-            val props = loadLocked()
-            val removed = props.remove(hostId) != null
-            if (removed) {
-                saveLocked(props)
-            }
-            return removed
-        }
-    }
-
-    private fun loadLocked(): Properties {
-        cachedProperties?.let { return it }
-        val props = Properties()
-        val file = storeFileProvider()
-        if (file.isFile) {
-            runCatching {
-                file.inputStream().use { props.load(it) }
-            }
-        }
-        cachedProperties = props
-        return props
-    }
-
-    private fun saveLocked(props: Properties) {
-        val file = storeFileProvider()
-        runCatching {
-            file.parentFile?.mkdirs()
-            val tempFile = File(file.parentFile, "${file.name}.tmp")
-            tempFile.outputStream().use { out ->
-                props.store(out, "Trusted SFTP host keys (TOFU)")
-            }
-            if (!tempFile.renameTo(file)) {
-                tempFile.copyTo(file, overwrite = true)
-                tempFile.delete()
-            }
-        }
-    }
+    @Synchronized
+    fun clearHostKey(hostname: String, port: Int): Boolean = removeEntry(hostKeyId(hostname, port))
 
     companion object {
-        val default: SftpHostKeyStore = SftpHostKeyStore {
-            File(application.filesDir, "sftp_known_hosts.properties")
+        private val prefs by lazy {
+            application.getSharedPreferences("sftp_known_hosts", Context.MODE_PRIVATE)
         }
 
-        internal fun hostKeyId(hostname: String, port: Int): String =
-            "${hostname.trim().lowercase(Locale.ROOT)}:$port"
+        val default: SftpHostKeyStore = SftpHostKeyStore(
+            getEntry = { prefs.getString(it, null) },
+            putEntry = { k, v -> prefs.edit().putString(k, v).apply() },
+            removeEntry = { k ->
+                val existed = prefs.contains(k)
+                if (existed) prefs.edit().remove(k).apply()
+                existed
+            }
+        )
+
+        internal fun hostKeyId(hostname: String, port: Int): String {
+            val h = hostname.trim().lowercase(Locale.ROOT)
+            return "${if (h.contains(':') && !h.startsWith('[')) "[$h]" else h}:$port"
+        }
 
         internal fun resolveAlgorithm(key: PublicKey): String =
             runCatching { KeyType.fromKey(key).toString() }.getOrNull()
-                ?.takeIf { it.isNotBlank() && it != "unknown" }
-                ?: key.algorithm
+                ?.takeIf { it.isNotBlank() && it != "unknown" } ?: key.algorithm
 
         internal fun computeSha256Fingerprint(key: PublicKey): String {
-            val wireBytes = runCatching {
-                Buffer.PlainBuffer().putPublicKey(key).compactData
-            }.getOrElse { key.encoded }
+            val wireBytes = runCatching { Buffer.PlainBuffer().putPublicKey(key).compactData }.getOrElse { key.encoded }
             val digest = MessageDigest.getInstance("SHA-256").digest(wireBytes)
-            val encoded = Base64.getEncoder().withoutPadding().encodeToString(digest)
-            return "SHA256:$encoded"
+            return "SHA256:${Base64.getEncoder().withoutPadding().encodeToString(digest)}"
         }
     }
 }

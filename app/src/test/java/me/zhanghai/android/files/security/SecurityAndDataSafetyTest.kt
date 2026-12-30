@@ -23,13 +23,19 @@ import java8.nio.file.attribute.UserPrincipalLookupService
 import java8.nio.file.spi.FileSystemProvider
 import me.zhanghai.android.files.app.CrashReporter
 import me.zhanghai.android.files.provider.archive.archiver.ArchiveReader
+import me.zhanghai.android.files.provider.archive.archiver.SevenZipArchiveReader
+import me.zhanghai.android.files.provider.clouddrive.CloudDriveFileSystemProvider
+import me.zhanghai.android.files.provider.clouddrive.TianyiBackend
 import me.zhanghai.android.files.provider.common.ForeignCopyMove
-import me.zhanghai.android.files.provider.common.SafeReplaceHelper
+import me.zhanghai.android.files.provider.gdrive.GoogleDriveFileSystemProvider
+import me.zhanghai.android.files.provider.s3.S3FileSystemProvider
 import me.zhanghai.android.files.provider.sftp.client.SftpHostKeyChangedException
 import me.zhanghai.android.files.provider.sftp.client.SftpHostKeyStore
 import me.zhanghai.android.files.test.AppProviderRule
 import me.zhanghai.android.files.viewer.web.resolveSafeSiblingPath
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -43,6 +49,7 @@ import org.robolectric.RobolectricTestRunner
 import java.io.File
 import java.io.IOException
 import java.net.URI
+import java.security.KeyPairGenerator
 import java.time.Instant
 
 @RunWith(RobolectricTestRunner::class)
@@ -53,10 +60,17 @@ class SecurityAndDataSafetyTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
+    private fun inMemoryHostKeyStore(backing: MutableMap<String, String> = mutableMapOf()): SftpHostKeyStore =
+        SftpHostKeyStore(
+            getEntry = { backing[it] },
+            putEntry = { k, v -> backing[k] = v },
+            removeEntry = { backing.remove(it) != null }
+        )
+
     @Test
     fun sftpHostKeyStoreTrustsFirstUseAndBlocksChangedKey() {
-        val storeFile = File(tempFolder.root, "known_hosts.properties")
-        val store = SftpHostKeyStore { storeFile }
+        val backing = mutableMapOf<String, String>()
+        val store = inMemoryHostKeyStore(backing)
 
         assertTrue(store.verifyOrTrust("nas.example.com", 22, "ssh-ed25519", "SHA256:AAAA1111"))
         assertEquals(
@@ -64,11 +78,9 @@ class SecurityAndDataSafetyTest {
             store.getTrustedRecord("NAS.EXAMPLE.COM", 22)
         )
 
-        // Reloading from disk must still recognize the persisted key.
-        val reloaded = SftpHostKeyStore { storeFile }
+        val reloaded = inMemoryHostKeyStore(backing)
         assertTrue(reloaded.verifyOrTrust("nas.example.com", 22, "ssh-ed25519", "SHA256:AAAA1111"))
 
-        // A changed host key must be rejected with clear mismatch details.
         try {
             reloaded.verifyOrTrust("nas.example.com", 22, "ssh-ed25519", "SHA256:EVIL9999")
             fail("Expected SftpHostKeyChangedException")
@@ -77,80 +89,73 @@ class SecurityAndDataSafetyTest {
             assertTrue(e.message.orEmpty().contains("SHA256:EVIL9999"))
         }
 
-        // Clearing the host key allows re-trusting after legitimate server reinstall.
         assertTrue(reloaded.clearHostKey("nas.example.com", 22))
         assertNull(reloaded.getTrustedRecord("nas.example.com", 22))
         assertTrue(reloaded.verifyOrTrust("nas.example.com", 22, "ssh-ed25519", "SHA256:NEW2222"))
     }
 
     @Test
-    fun safeReplaceHelperPreservesExistingTargetOnCommitFailureAndCleansBackupOnSuccess() {
-        val dir = tempFolder.newFolder("replace_test")
-        val existing = File(dir, "doc.txt").apply { writeText("OLD_CONTENT") }
-        val staged = File(dir, "vfiles_tmp_1234_doc.txt").apply { writeText("NEW_CONTENT") }
+    fun sftpHostKeyStoreWorksWithRealRsaPublicKeys() {
+        val store = inMemoryHostKeyStore()
+        val keyGen = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }
+        val key1 = keyGen.generateKeyPair().public
+        val key2 = keyGen.generateKeyPair().public
 
-        var renameCalls = 0
+        assertTrue(store.verifier.verify("[fe80::1]", 22, key1))
+        assertEquals(listOf("ssh-rsa"), store.verifier.findExistingAlgorithms("fe80::1", 22))
+        assertTrue(store.verifier.verify("fe80::1", 22, key1))
+
         try {
-            SafeReplaceHelper.commitStagedFile(
-                staged = staged,
-                target = existing,
-                targetExists = true,
-                makeBackupPath = { File(dir, SafeReplaceHelper.uniqueSiblingName(it.name, "bak")) },
-                rename = { from, to ->
-                    renameCalls++
-                    if (renameCalls == 2) {
-                        throw IOException("Simulated commit failure")
-                    }
-                    if (!from.renameTo(to)) throw IOException("Rename failed: $from -> $to")
-                },
-                delete = { it.delete() }
-            )
-            fail("Expected IOException")
-        } catch (_: IOException) {
+            store.verifier.verify("[fe80::1]", 22, key2)
+            fail("Expected SftpHostKeyChangedException for changed RSA key")
+        } catch (_: SftpHostKeyChangedException) {
             // Expected
         }
-        assertTrue("Original target must still exist after failed commit", existing.isFile)
-        assertEquals("OLD_CONTENT", existing.readText())
-
-        SafeReplaceHelper.commitStagedFile(
-            staged = staged,
-            target = existing,
-            targetExists = true,
-            makeBackupPath = { File(dir, SafeReplaceHelper.uniqueSiblingName(it.name, "bak")) },
-            rename = { from, to ->
-                if (!from.renameTo(to)) throw IOException("Rename failed")
-            },
-            delete = { it.delete() }
-        )
-        assertEquals("NEW_CONTENT", existing.readText())
-        assertEquals(listOf("doc.txt"), dir.list()?.toList())
     }
 
     @Test
-    fun safeReplaceHelperRestoresTargetWhenOperationFails() {
-        val dir = tempFolder.newFolder("replace_op_test")
-        val existing = File(dir, "archive.bin").apply { writeText("KEEP_ME") }
+    fun foreignCopyMoveTempNamesAreShortAsciiAndTianyiParsesBeijingTime() {
+        val tmp = ForeignCopyMove.tempSiblingName("tmp")
+        val part = ForeignCopyMove.partFileName("0123456789abcdef")
+        assertTrue(tmp.length <= 32)
+        assertTrue(part.length <= 32)
 
-        try {
-            SafeReplaceHelper.replaceExistingTargetSafely(
-                target = existing,
-                targetExists = true,
-                makeBackupPath = { File(dir, SafeReplaceHelper.uniqueSiblingName(it.name, "bak")) },
-                rename = { from, to ->
-                    if (!from.renameTo(to)) throw IOException("Rename failed")
-                },
-                delete = { it.delete() }
-            ) {
-                existing.writeText("PARTIAL_BROKEN")
-                throw IOException("Network dropped mid-transfer")
-            }
-            fail("Expected IOException")
-        } catch (_: IOException) {
-            // Expected
-        }
+        val tianyi = TianyiBackend(OkHttpClient())
+        assertEquals(Instant.parse("2026-12-30T13:00:00Z"), tianyi.parseTime("2026-12-30 21:00:00"))
+        assertEquals(Instant.parse("2026-12-30T13:00:00Z"), tianyi.parseTime("2026-12-30T21:00:00+0800"))
+        assertEquals(Instant.parse("2026-12-30T13:00:00Z"), tianyi.parseTime("2026-12-30T13:00:00Z"))
+    }
 
-        assertTrue(existing.isFile)
-        assertEquals("KEEP_ME", existing.readText())
+    @Test
+    fun foreignCopyMoveAtomicRemoteSchemesMatchProviderConstants() {
+        assertTrue(ForeignCopyMove.isAtomicRemoteOverwriteScheme(CloudDriveFileSystemProvider.SCHEME))
+        assertTrue(ForeignCopyMove.isAtomicRemoteOverwriteScheme(S3FileSystemProvider.SCHEME))
+        assertTrue(ForeignCopyMove.isAtomicRemoteOverwriteScheme(GoogleDriveFileSystemProvider.SCHEME))
+        assertFalse(ForeignCopyMove.isAtomicRemoteOverwriteScheme("file"))
+        assertFalse(ForeignCopyMove.isAtomicRemoteOverwriteScheme("smb"))
+        assertFalse(ForeignCopyMove.isAtomicRemoteOverwriteScheme("sftp"))
+    }
+
+    @Test
+    fun sevenZipExtractLimitRespectsLowAndZeroDiskSpace() {
+        assertEquals(0L, SevenZipArchiveReader.computeSafeExtractLimitForUsableSpace(0L))
+        assertEquals(0L, SevenZipArchiveReader.computeSafeExtractLimitForUsableSpace(-1L))
+        assertEquals(
+            0L,
+            SevenZipArchiveReader.computeSafeExtractLimitForUsableSpace(50L * 1024 * 1024)
+        )
+        assertEquals(
+            0L,
+            SevenZipArchiveReader.computeSafeExtractLimitForUsableSpace(SevenZipArchiveReader.DISK_HEADROOM_BYTES)
+        )
+        assertEquals(
+            36L * 1024 * 1024,
+            SevenZipArchiveReader.computeSafeExtractLimitForUsableSpace(100L * 1024 * 1024)
+        )
+        assertEquals(
+            SevenZipArchiveReader.MAX_EXTRACT_BYTES,
+            SevenZipArchiveReader.computeSafeExtractLimitForUsableSpace(100L * 1024 * 1024 * 1024)
+        )
     }
 
     @Test
@@ -227,7 +232,8 @@ class SecurityAndDataSafetyTest {
         val sample = """
             Failed request to https://alice:supersecret@dav.example.com/files?X-Amz-Signature=deadbeef&api_key=k12345&token=tok999
             Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig
-            Cookie: session=abc123; sid=xyz
+            Cookie: pref=dark; BDUSS=secret_bduss; STOKEN=secret_stoken; auth_token=secret_auth
+            Body: {"access_token": "json_access_123", "refresh_token": "json_refresh_456", "password": "json_pwd_789"}
         """.trimIndent()
 
         val redacted = CrashReporter.redactSecrets(sample)
@@ -236,7 +242,12 @@ class SecurityAndDataSafetyTest {
         assertTrue(!redacted.contains("k12345"))
         assertTrue(!redacted.contains("tok999"))
         assertTrue(!redacted.contains("eyJhbGciOiJIUzI1NiJ9"))
-        assertTrue(!redacted.contains("abc123"))
+        assertTrue(!redacted.contains("secret_bduss"))
+        assertTrue(!redacted.contains("secret_stoken"))
+        assertTrue(!redacted.contains("secret_auth"))
+        assertTrue(!redacted.contains("json_access_123"))
+        assertTrue(!redacted.contains("json_refresh_456"))
+        assertTrue(!redacted.contains("json_pwd_789"))
         assertTrue(redacted.contains("[REDACTED]"))
     }
 

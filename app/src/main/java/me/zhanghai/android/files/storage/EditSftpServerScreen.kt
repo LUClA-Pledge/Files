@@ -17,14 +17,15 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -38,6 +39,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hierynomus.sshj.common.KeyDecryptionFailedException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.parcelize.Parcelize
 import me.zhanghai.android.files.R
 import me.zhanghai.android.files.app.Destination
@@ -46,6 +50,7 @@ import me.zhanghai.android.files.file.MimeType
 import me.zhanghai.android.files.filelist.FileListActivity
 import me.zhanghai.android.files.provider.sftp.client.Authentication
 import me.zhanghai.android.files.provider.sftp.client.Authority
+import me.zhanghai.android.files.provider.sftp.client.Client as SftpClient
 import me.zhanghai.android.files.provider.sftp.client.PasswordAuthentication
 import me.zhanghai.android.files.provider.sftp.client.PublicKeyAuthentication
 import me.zhanghai.android.files.provider.sftp.client.SftpHostKeyStore
@@ -305,50 +310,39 @@ private fun EditSftpServerScreen(server: SftpServer?, onFinish: () -> Unit) {
                 )
             }
         }
-        val currentHost = hostField.text.trim()
+        val canonicalHost = hostField.text.trim().takeIf { it.isNotEmpty() }
+            ?.let { URI::class.canonicalizeHost(it) }.orEmpty()
         val currentPort = portField.text.trim().toIntOrNull() ?: Authority.DEFAULT_PORT
-        var trustedKeyRecord by remember(currentHost, currentPort) {
-            mutableStateOf(
-                if (currentHost.isNotEmpty()) {
-                    SftpHostKeyStore.default.getTrustedRecord(currentHost, currentPort)
-                } else {
-                    null
-                }
-            )
+        val scope = rememberCoroutineScope()
+        var hostKeyRefreshTick by remember { mutableIntStateOf(0) }
+        var trustedKeyRecord by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(canonicalHost, currentPort, connectState, hostKeyRefreshTick) {
+            trustedKeyRecord = if (canonicalHost.isNotEmpty()) {
+                withContext(Dispatchers.IO) { SftpHostKeyStore.default.getTrustedRecord(canonicalHost, currentPort) }
+            } else null
         }
         trustedKeyRecord?.let { record ->
-            OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.storage_edit_sftp_server_trusted_host_key),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = record,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    TextButton(
-                        onClick = {
-                            SftpHostKeyStore.default.clearHostKey(currentHost, currentPort)
-                            trustedKeyRecord = null
-                            context.showToast(
-                                R.string.storage_edit_sftp_server_host_key_reset_toast
-                            )
-                        }
-                    ) {
-                        Text(stringResource(R.string.storage_edit_sftp_server_reset_host_key))
-                    }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(stringResource(R.string.storage_edit_sftp_server_trusted_host_key), style = MaterialTheme.typography.labelMedium)
+                    Text(record, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                TextButton(onClick = {
+                    val resetHost = canonicalHost
+                    val resetPort = currentPort
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            SftpHostKeyStore.default.clearHostKey(resetHost, resetPort)
+                            SftpClient.invalidateHost(resetHost, resetPort)
+                        }
+                        hostKeyRefreshTick++
+                        context.showToast(R.string.storage_edit_sftp_server_host_key_reset_toast)
+                    }
+                }) { Text(stringResource(R.string.storage_edit_sftp_server_reset_host_key)) }
             }
         }
     }

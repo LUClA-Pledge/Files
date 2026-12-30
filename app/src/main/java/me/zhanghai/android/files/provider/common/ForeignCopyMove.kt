@@ -8,6 +8,7 @@ package me.zhanghai.android.files.provider.common
 import java8.nio.file.AccessDeniedException
 import java8.nio.file.AtomicMoveNotSupportedException
 import java8.nio.file.CopyOption
+import java8.nio.file.DirectoryNotEmptyException
 import java8.nio.file.FileAlreadyExistsException
 import java8.nio.file.LinkOption
 import java8.nio.file.NoSuchFileException
@@ -18,10 +19,14 @@ import java8.nio.file.StandardOpenOption
 import java8.nio.file.attribute.BasicFileAttributeView
 import java8.nio.file.attribute.BasicFileAttributes
 import java8.nio.file.attribute.FileTime
+import me.zhanghai.android.files.provider.clouddrive.CloudDriveFileSystemProvider
+import me.zhanghai.android.files.provider.gdrive.GoogleDriveFileSystemProvider
+import me.zhanghai.android.files.provider.s3.S3FileSystemProvider
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.util.UUID
 import kotlin.math.min
 
 private const val PART_SUFFIX = ".vfiles.part"
@@ -61,9 +66,11 @@ internal object ForeignCopyMove {
         when {
             sourceAttributes.isRegularFile -> {
                 val sourceSize = sourceAttributes.size()
+                val targetScheme = target.fileSystem.provider().scheme
                 val shouldTryResumable = sourceSize >= RESUMABLE_THRESHOLD_BYTES &&
                     !source.fileSystem.provider().scheme.equals("archive", ignoreCase = true) &&
-                    !target.fileSystem.provider().scheme.equals("clouddrive", ignoreCase = true)
+                    !targetScheme.equals("ftp", ignoreCase = true) &&
+                    !isAtomicRemoteOverwriteScheme(targetScheme)
                 val resumableCompleted = if (shouldTryResumable) {
                     tryCopyRegularFileResumable(source, target, sourceAttributes, copyOptions)
                 } else {
@@ -120,33 +127,22 @@ internal object ForeignCopyMove {
         }
     }
 
-    internal fun buildSourceFingerprint(source: Path, attrs: BasicFileAttributes): String? {
+    internal fun buildSourceFingerprint(source: Path, attrs: BasicFileAttributes, targetName: String = ""): String? {
         val lastModified = attrs.lastModifiedTime().takeIf { it != FileTime::class.EPOCH }
         val fileKey = attrs.fileKey()
-        if (lastModified == null && fileKey == null) {
-            return null
-        }
-        val raw = buildString {
-            append(source.toString())
-            append('|')
-            append(attrs.size())
-            append('|')
-            append(lastModified?.toInstant()?.toEpochMilli() ?: -1L)
-            append('|')
-            append(fileKey?.toString().orEmpty())
-        }
+        if (lastModified == null && fileKey == null) return null
+        val raw = "$source|$targetName|${attrs.size()}|${lastModified?.toInstant()?.toEpochMilli() ?: -1L}|${fileKey ?: ""}"
         val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
-        return buildString(12) {
-            for (i in 0 until 6) {
-                val b = digest[i].toInt() and 0xFF
-                append(HEX_CHARS[b ushr 4])
-                append(HEX_CHARS[b and 0x0F])
-            }
-        }
+        return digest.take(8).joinToString("") { "%02x".format(it) }
     }
 
+    internal fun tempSiblingName(tag: String): String =
+        ".vfiles_${tag}_${UUID.randomUUID().toString().replace("-", "").substring(0, 12)}"
+
+    internal fun partFileName(fingerprint: String): String = ".vfiles_${fingerprint}.part"
+
     /**
-     * Attempts resumable transfer via `<name>.<fingerprint>.vfiles.part` + SeekableByteChannel
+     * Attempts resumable transfer via `.vfiles_<fingerprint>.part` + SeekableByteChannel
      * on both ends (works across Local, SD/USB, SMB, SFTP, and WebDAV-as-source). Returns `false`
      * if either provider does not support seekable channels so the caller can transparently fall
      * back to streaming copy.
@@ -161,14 +157,21 @@ internal object ForeignCopyMove {
         val sourceSize = sourceAttributes.size()
         val targetParent = target.parent ?: return false
         val targetName = target.fileName?.toString() ?: return false
-        val fingerprint = buildSourceFingerprint(source, sourceAttributes)
-        val canResumeExisting = fingerprint != null
-        val partPath = if (fingerprint != null) {
-            targetParent.resolve("$targetName.$fingerprint$PART_SUFFIX")
-        } else {
-            targetParent.resolve(SafeReplaceHelper.uniqueSiblingName(targetName, "part"))
+        if (copyOptions.replaceExisting) {
+            val existingAttrs = try {
+                target.readAttributes(BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            } catch (_: NoSuchFileException) {
+                null
+            }
+            if (existingAttrs != null && existingAttrs.isDirectory) {
+                target.delete()
+            }
         }
-        // Clean up any legacy unversioned part file so stale prefixes are never reused.
+        val fingerprint = buildSourceFingerprint(source, sourceAttributes, targetName)
+        val canResumeExisting = fingerprint != null
+        val partPath = targetParent.resolve(
+            if (fingerprint != null) partFileName(fingerprint) else tempSiblingName("part")
+        )
         if (fingerprint != null) {
             runCatching { targetParent.resolve("$targetName$PART_SUFFIX").deleteIfExists() }
         }
@@ -206,21 +209,17 @@ internal object ForeignCopyMove {
                 }
             }
 
-            if (existingPartSize > reportedProgress) {
-                val delta = existingPartSize - reportedProgress
-                copyOptions.progressListener?.invoke(delta)
-                reportedProgress = existingPartSize
-            }
-
             val sourceChannel = try {
                 source.newByteChannel(*sourceOpenOptions)
             } catch (_: UnsupportedOperationException) {
+                if (!canResumeExisting) runCatching { partPath.deleteIfExists() }
                 return false
             } catch (e: IOException) {
                 if (totalRetries == 0 && e.cause is UnsupportedOperationException) {
                     runCatching { partPath.deleteIfExists() }
                     return false
                 }
+                if (!canResumeExisting) runCatching { partPath.deleteIfExists() }
                 throw e
             }
 
@@ -246,6 +245,7 @@ internal object ForeignCopyMove {
                         runCatching { partPath.deleteIfExists() }
                         return false
                     }
+                    if (!canResumeExisting) runCatching { partPath.deleteIfExists() }
                     throw e
                 }
 
@@ -253,6 +253,11 @@ internal object ForeignCopyMove {
                     if (existingPartSize > 0L) {
                         sourceChannel.position(existingPartSize)
                         targetChannel.position(existingPartSize)
+                        if (existingPartSize > reportedProgress) {
+                            val delta = existingPartSize - reportedProgress
+                            copyOptions.progressListener?.invoke(delta)
+                            reportedProgress = existingPartSize
+                        }
                     }
                     val byteBuffer = ByteBuffer.allocate(CHANNEL_BUFFER_SIZE)
                     var lastProgressMillis = System.currentTimeMillis()
@@ -292,7 +297,9 @@ internal object ForeignCopyMove {
                 runCatching { partPath.deleteIfExists() }
                 return false
             } catch (e: InterruptedIOException) {
-                // Keep .part file so user can resume later instead of losing already-transferred data.
+                if (!canResumeExisting) {
+                    runCatching { partPath.deleteIfExists() }
+                }
                 throw e
             } catch (e: IOException) {
                 if (e.cause is UnsupportedOperationException) {
@@ -308,7 +315,9 @@ internal object ForeignCopyMove {
                     consecutiveFailures >= MAX_CONSECUTIVE_FAILURES ||
                     totalRetries >= MAX_TOTAL_RETRIES
                 ) {
-                    // Keep .part file for future manual resume unless it's empty.
+                    if (!canResumeExisting) {
+                        runCatching { partPath.deleteIfExists() }
+                    }
                     throw e
                 }
                 sleepBackoff(consecutiveFailures)
@@ -318,34 +327,79 @@ internal object ForeignCopyMove {
             }
 
             // All bytes transferred into .part file; safely commit to final destination name
-            // without deleting the existing target prior to commit.
-            val targetExists = copyOptions.replaceExisting &&
-                target.exists(LinkOption.NOFOLLOW_LINKS)
-            SafeReplaceHelper.commitStagedFile(
-                staged = partPath,
-                target = target,
-                targetExists = targetExists,
-                makeBackupPath = { existing ->
-                    targetParent.resolve(
-                        SafeReplaceHelper.uniqueSiblingName(
-                            existing.fileName?.toString().orEmpty(),
-                            "bak"
-                        )
-                    )
-                },
-                rename = { from, to -> from.moveTo(to) },
-                delete = { path -> path.deleteIfExists() },
-                atomicRename = { from, to ->
-                    try {
-                        from.moveTo(to, StandardCopyOption.REPLACE_EXISTING)
-                        true
-                    } catch (_: IOException) {
-                        false
-                    }
+            // without deleting an existing file prior to commit. If the existing target is a
+            // directory, delete it directly so non-empty directories preserve DirectoryNotEmptyException.
+            try {
+                commitStagedPath(
+                    staged = partPath,
+                    target = target,
+                    targetParent = targetParent,
+                    replaceExisting = copyOptions.replaceExisting
+                )
+            } catch (e: Throwable) {
+                if (!canResumeExisting) {
+                    runCatching { partPath.deleteIfExists() }
                 }
-            )
+                throw e
+            }
             return true
         }
+    }
+
+    internal fun isAtomicRemoteOverwriteScheme(scheme: String): Boolean =
+        scheme.equals(CloudDriveFileSystemProvider.SCHEME, ignoreCase = true) ||
+            scheme.equals(S3FileSystemProvider.SCHEME, ignoreCase = true) ||
+            scheme.equals(GoogleDriveFileSystemProvider.SCHEME, ignoreCase = true)
+
+    @Throws(IOException::class)
+    private fun moveSibling(from: Path, to: Path) {
+        try {
+            from.moveTo(to, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: AtomicMoveNotSupportedException) {
+            from.moveTo(to)
+        } catch (_: UnsupportedOperationException) {
+            from.moveTo(to)
+        }
+    }
+
+    @Throws(IOException::class)
+    internal fun commitStagedPath(
+        staged: Path,
+        target: Path,
+        targetParent: Path,
+        replaceExisting: Boolean
+    ) {
+        val existingAttrs = if (replaceExisting) {
+            try {
+                target.readAttributes(BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            } catch (_: NoSuchFileException) {
+                null
+            }
+        } else {
+            null
+        }
+        if (existingAttrs == null) {
+            moveSibling(staged, target)
+            return
+        }
+        if (existingAttrs.isDirectory) {
+            target.delete()
+            moveSibling(staged, target)
+            return
+        }
+        val backup = targetParent.resolve(tempSiblingName("bak"))
+        moveSibling(target, backup)
+        try {
+            moveSibling(staged, target)
+        } catch (commitError: Throwable) {
+            try {
+                moveSibling(backup, target)
+            } catch (restoreError: Throwable) {
+                commitError.addSuppressed(restoreError)
+            }
+            throw commitError
+        }
+        runCatching { backup.deleteIfExists() }
     }
 
     @Throws(IOException::class)
@@ -360,24 +414,37 @@ internal object ForeignCopyMove {
             emptyArray()
         }
         val targetScheme = target.fileSystem.provider().scheme
-        val isAtomicRemoteOverwrite = targetScheme.equals("clouddrive", ignoreCase = true) ||
-            targetScheme.equals("s3", ignoreCase = true) ||
-            targetScheme.equals("googledrive", ignoreCase = true)
+        val isAtomicRemoteOverwrite = isAtomicRemoteOverwriteScheme(targetScheme)
         val targetParent = target.parent
         val targetName = target.fileName?.toString()
+        val existingTargetAttrs = if (copyOptions.replaceExisting && !isAtomicRemoteOverwrite) {
+            try {
+                target.readAttributes(BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            } catch (_: NoSuchFileException) {
+                null
+            }
+        } else {
+            null
+        }
+        if (existingTargetAttrs != null && existingTargetAttrs.isDirectory) {
+            // Fail fast with DirectoryNotEmptyException if target is a non-empty directory.
+            target.delete()
+        }
         // CloudDrive/S3/GoogleDrive already handle overwrite safely inside their upload streams;
-        // for other providers, stage into a sibling temp file when replacing an existing target
+        // for other providers, stage into a sibling temp file when replacing an existing file
         // so failures never lose the previous file.
         val shouldStageForReplace = copyOptions.replaceExisting &&
             targetParent != null &&
             targetName != null &&
             !isAtomicRemoteOverwrite &&
-            target.exists(LinkOption.NOFOLLOW_LINKS)
+            existingTargetAttrs != null &&
+            !existingTargetAttrs.isDirectory
         var attempt = 0
         var reportedProgress = 0L
+        var stagedToCommit: Path? = null
         while (true) {
             val writeTarget = if (shouldStageForReplace) {
-                targetParent.resolve(SafeReplaceHelper.uniqueSiblingName(targetName, "tmp"))
+                targetParent.resolve(tempSiblingName("tmp"))
             } else {
                 if (!isAtomicRemoteOverwrite && (copyOptions.replaceExisting || attempt > 0)) {
                     target.deleteIfExists()
@@ -422,57 +489,26 @@ internal object ForeignCopyMove {
                             outputStream, copyOptions.progressIntervalMillis,
                             copyProgressListener
                         )
+                        outputStream.close()
                         successful = true
                     } finally {
                         if (!successful) {
                             (outputStream as? AbortableOutputStream)?.abort()
-                        }
-                        try {
-                            outputStream.close()
-                        } finally {
-                            if (!successful) {
-                                try {
-                                    writeTarget.deleteIfExists()
-                                } catch (e: IOException) {
-                                    e.printStackTrace()
-                                } catch (e: UnsupportedOperationException) {
-                                    e.printStackTrace()
-                                }
+                            runCatching { outputStream.close() }
+                            try {
+                                writeTarget.deleteIfExists()
+                            } catch (e: IOException) {
+                                e.printStackTrace()
+                            } catch (e: UnsupportedOperationException) {
+                                e.printStackTrace()
                             }
                         }
                     }
                 }
                 if (shouldStageForReplace) {
-                    try {
-                        SafeReplaceHelper.commitStagedFile(
-                            staged = writeTarget,
-                            target = target,
-                            targetExists = target.exists(LinkOption.NOFOLLOW_LINKS),
-                            makeBackupPath = { existing ->
-                                targetParent.resolve(
-                                    SafeReplaceHelper.uniqueSiblingName(
-                                        existing.fileName?.toString().orEmpty(),
-                                        "bak"
-                                    )
-                                )
-                            },
-                            rename = { from, to -> from.moveTo(to) },
-                            delete = { path -> path.deleteIfExists() },
-                            atomicRename = { from, to ->
-                                try {
-                                    from.moveTo(to, StandardCopyOption.REPLACE_EXISTING)
-                                    true
-                                } catch (_: IOException) {
-                                    false
-                                }
-                            }
-                        )
-                    } catch (e: Throwable) {
-                        runCatching { writeTarget.deleteIfExists() }
-                        throw e
-                    }
+                    stagedToCommit = writeTarget
                 }
-                return
+                break
             } catch (e: InterruptedIOException) {
                 throw e
             } catch (e: IOException) {
@@ -483,12 +519,25 @@ internal object ForeignCopyMove {
                 sleepBackoff(attempt)
             }
         }
+        if (stagedToCommit != null && targetParent != null) {
+            try {
+                commitStagedPath(
+                    staged = stagedToCommit,
+                    target = target,
+                    targetParent = targetParent,
+                    replaceExisting = true
+                )
+            } catch (e: Throwable) {
+                runCatching { stagedToCommit.deleteIfExists() }
+                throw e
+            }
+        }
     }
-
-    private val HEX_CHARS = "0123456789abcdef".toCharArray()
 
     private fun isRetryableTransferException(e: IOException): Boolean =
         e !is AccessDeniedException &&
+            e !is AtomicMoveNotSupportedException &&
+            e !is DirectoryNotEmptyException &&
             e !is FileAlreadyExistsException &&
             e !is NoSuchFileException &&
             e !is ReadOnlyFileSystemException &&

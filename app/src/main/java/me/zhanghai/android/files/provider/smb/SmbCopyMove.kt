@@ -14,7 +14,6 @@ import java8.nio.file.FileSystemException
 import java8.nio.file.NoSuchFileException
 import java8.nio.file.StandardCopyOption
 import me.zhanghai.android.files.provider.common.CopyOptions
-import me.zhanghai.android.files.provider.common.SafeReplaceHelper
 import me.zhanghai.android.files.provider.smb.client.Client
 import me.zhanghai.android.files.provider.smb.client.ClientException
 import me.zhanghai.android.files.provider.smb.client.FileInformation
@@ -71,58 +70,26 @@ internal object SmbCopyMove {
         } else {
             enumSetOf(FileAttributes.FILE_ATTRIBUTE_NORMAL)
         }
-        val targetParent = target.parent
-        val targetName = target.fileName?.toString()
-        val makeBackupPath: (SmbPath) -> SmbPath = { existing ->
-            (existing.parent ?: target).resolve(
-                SafeReplaceHelper.uniqueSiblingName(existing.fileName?.toString().orEmpty(), "bak")
-            )
-        }
         if (sourceIsRegularFile) {
-            val stagedTarget = if (targetInformation != null && targetParent != null && targetName != null) {
-                targetParent.resolve(SafeReplaceHelper.uniqueSiblingName(targetName, "tmp"))
-            } else {
-                target
+            if (targetInformation != null) {
+                try {
+                    Client.delete(target)
+                } catch (e: ClientException) {
+                    val exception = e.toFileSystemException(target.toString())
+                    if (exception !is NoSuchFileException) {
+                        throw exception
+                    }
+                }
             }
             try {
                 Client.copyFile(
-                    source, stagedTarget, copyOptions.copyAttributes, copyOptions.noFollowLinks,
+                    source, target, copyOptions.copyAttributes, copyOptions.noFollowLinks,
                     copyOptions.progressIntervalMillis, copyOptions.progressListener
                 )
             } catch (e: ClientException) {
-                if (stagedTarget != target) {
-                    runCatching { Client.delete(stagedTarget) }
-                }
                 (e.cause as? InterruptedIOException)?.let { throw it }
-                e.maybeThrowInvalidFileNameException(stagedTarget.toString())
-                throw e.toFileSystemException(stagedTarget.toString())
-            }
-            if (stagedTarget != target) {
-                try {
-                    SafeReplaceHelper.commitStagedFile(
-                        staged = stagedTarget,
-                        target = target,
-                        targetExists = targetInformation != null,
-                        makeBackupPath = makeBackupPath,
-                        rename = { from, to ->
-                            try {
-                                Client.rename(from, to)
-                            } catch (e: ClientException) {
-                                throw e.toFileSystemException(from.toString(), to.toString())
-                            }
-                        },
-                        delete = { path ->
-                            try {
-                                Client.delete(path)
-                            } catch (e: ClientException) {
-                                throw e.toFileSystemException(path.toString())
-                            }
-                        }
-                    )
-                } catch (e: Throwable) {
-                    runCatching { Client.delete(stagedTarget) }
-                    throw e
-                }
+                e.maybeThrowInvalidFileNameException(target.toString())
+                throw e.toFileSystemException(target.toString())
             }
         } else if (sourceIsDirectory) {
             if (targetInformation != null) {
@@ -223,45 +190,21 @@ internal object SmbCopyMove {
             if (!copyOptions.replaceExisting) {
                 throw FileAlreadyExistsException(source.toString(), target.toString(), null)
             }
+            try {
+                Client.delete(target)
+            } catch (e: ClientException) {
+                throw e.toFileSystemException(target.toString())
+            }
         }
         var renameSuccessful = false
         try {
-            SafeReplaceHelper.replaceExistingTargetSafely(
-                target = target,
-                targetExists = targetInformation != null,
-                makeBackupPath = { existing ->
-                    (existing.parent ?: target).resolve(
-                        SafeReplaceHelper.uniqueSiblingName(existing.fileName?.toString().orEmpty(), "bak")
-                    )
-                },
-                rename = { from, to ->
-                    try {
-                        Client.rename(from, to)
-                    } catch (e: ClientException) {
-                        throw e.toFileSystemException(from.toString(), to.toString())
-                    }
-                },
-                delete = { path ->
-                    try {
-                        Client.delete(path)
-                    } catch (e: ClientException) {
-                        throw e.toFileSystemException(path.toString())
-                    }
-                }
-            ) {
-                Client.rename(source, target)
-            }
+            Client.rename(source, target)
             renameSuccessful = true
         } catch (e: ClientException) {
             if (copyOptions.atomicMove) {
                 e.maybeThrowAtomicMoveNotSupportedException(source.toString(), target.toString())
                 e.maybeThrowInvalidFileNameException(target.toString())
                 throw e.toFileSystemException(source.toString(), target.toString())
-            }
-            // Ignored.
-        } catch (e: IOException) {
-            if (copyOptions.atomicMove) {
-                throw e
             }
             // Ignored.
         }

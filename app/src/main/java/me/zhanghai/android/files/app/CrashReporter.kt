@@ -19,10 +19,10 @@ object CrashReporter {
     private const val MAX_REPORTS = 20
 
     private val SENSITIVE_HEADER_REGEX = Regex(
-        """(?i)\b(cookie|set-cookie|authorization|x-device-sign|x-amz-security-token)\s*[:=]\s*[^\r\n;,]+"""
+        """(?i)\b(cookie|set-cookie|authorization|x-device-sign|x-amz-security-token)\s*[:=]\s*[^\r\n]+"""
     )
     private val SENSITIVE_PARAM_REGEX = Regex(
-        """(?i)\b(access_token|refresh_token|authorToken|token|password|passwd|pwd|secretAccessKey|secret|api_?key|sig|signature|auth|session|sid|credential|x-amz-signature|x-amz-credential)\s*[:=]\s*["']?[^"'\s&,;\r\n]+"""
+        """(?i)\b([a-z0-9_]*(?:token|password|passwd|secret|apikey|api_key)|pwd|sig|signature|auth|session|sid|credential|x-amz-signature|x-amz-credential)["']?\s*[:=]\s*["']?[^"'\s&,;}\]\r\n]+"""
     )
     private val BEARER_REGEX = Regex("""(?i)\bBearer\s+[A-Za-z0-9._\-+/=]+""")
     private val URL_CREDENTIALS_REGEX = Regex("""([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+):([^/\s@]+)@""")
