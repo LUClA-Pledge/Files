@@ -58,6 +58,8 @@ import kotlinx.coroutines.launch
 import me.zhanghai.android.files.R
 import kotlinx.parcelize.Parcelize
 import me.zhanghai.android.files.app.AppActivity
+import me.zhanghai.android.files.app.CrashReportActivity
+import me.zhanghai.android.files.app.CrashReporter
 import me.zhanghai.android.files.app.Destination
 import me.zhanghai.android.files.app.LocalNavigator
 import me.zhanghai.android.files.file.asFileSize
@@ -279,6 +281,93 @@ private data object AdvancedSettingsDestination : Destination {
             RootStrategyPreference()
             SystemFilePickerPreference()
             ArchiveFileNameEncodingPreference()
+            CrashReportsPreference()
+        }
+    }
+}
+
+@Composable
+private fun CrashReportsPreference() {
+    val context = LocalContext.current
+    val navigator = LocalNavigator.current
+    var reportCount by remember { mutableStateOf(CrashReporter.listReports(context).size) }
+    LaunchedEffect(Unit) {
+        reportCount = CrashReporter.listReports(context).size
+    }
+    Preference(
+        title = stringResource(R.string.settings_crash_reports_title),
+        icon = painterResource(R.drawable.document_icon_white_24dp),
+        summary = if (reportCount == 0) {
+            stringResource(R.string.settings_crash_reports_summary_empty)
+        } else {
+            stringResource(R.string.settings_crash_reports_summary_count_format, reportCount)
+        },
+        onClick = { navigator.navigate(CrashReportsDestination) }
+    )
+}
+
+@Parcelize
+private data object CrashReportsDestination : Destination {
+    @Composable
+    override fun Content() {
+        CrashReportsScreen()
+    }
+}
+
+@Composable
+private fun CrashReportsScreen() {
+    val context = LocalContext.current
+    var reports by remember { mutableStateOf(CrashReporter.listReports(context)) }
+    AppScaffold(
+        title = stringResource(R.string.settings_crash_reports_title),
+        actions = {
+            if (reports.isNotEmpty()) {
+                TextButton(
+                    onClick = {
+                        CrashReporter.clearReports(context)
+                        reports = emptyList()
+                        context.showToast(R.string.settings_crash_reports_cleared)
+                    }
+                ) {
+                    Text(stringResource(R.string.settings_crash_reports_clear))
+                }
+            }
+        }
+    ) { contentPadding ->
+        Column(
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(contentPadding)
+        ) {
+            if (reports.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.settings_crash_reports_summary_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(24.dp)
+                )
+            } else {
+                for (file in reports) {
+                    val summary = remember(file.absolutePath, file.lastModified()) {
+                        runCatching {
+                            CrashReporter.extractSummary(file.readText(Charsets.UTF_8))
+                        }.getOrDefault(file.name)
+                    }
+                    Preference(
+                        title = file.name,
+                        summary = summary,
+                        onClick = {
+                            context.startActivity(
+                                CrashReportActivity.createIntent(
+                                    context = context,
+                                    reportPath = file.absolutePath,
+                                    fromCrash = false
+                                )
+                            )
+                        }
+                    )
+                }
+            }
         }
     }
 }

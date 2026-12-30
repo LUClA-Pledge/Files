@@ -1,16 +1,11 @@
-/*
- * Copyright (c) 2026 Hai Zhang <dreaming.in.code.zh@gmail.com>
- * All Rights Reserved.
- */
-
 package me.zhanghai.android.files.viewer.web
 
 import android.util.Xml
+import me.zhanghai.android.files.viewer.common.DocumentParseSupport
 import org.json.JSONArray
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import java.io.File
-import java.io.InputStream
 import java.util.Base64
 import java.util.zip.ZipFile
 
@@ -35,7 +30,7 @@ internal object OfdHtmlConverter {
             val docDir = parentDir(docRootPath)
             val docXml = readZipEntry(zip, docRootPath)
                 ?: throw IllegalStateException("$docRootPath not found")
-            val docInfo = parseDocumentXml(docXml, docDir)
+            val docInfo = parseDocumentXml(docXml)
 
             val mediaMap = LinkedHashMap<String, String>()
             for (resRel in docInfo.resPaths) {
@@ -46,7 +41,6 @@ internal object OfdHtmlConverter {
                 }
             }
 
-            val templates = LinkedHashMap<String, InputStream>()
             val templateBytesMap = LinkedHashMap<String, ByteArray>()
             for ((tplId, tplRel) in docInfo.templatePages) {
                 val tplPath = resolvePath(docDir, tplRel)
@@ -171,7 +165,7 @@ internal object OfdHtmlConverter {
         return ""
     }
 
-    private fun parseDocumentXml(docBytes: ByteArray, docDir: String): DocumentInfo {
+    private fun parseDocumentXml(docBytes: ByteArray): DocumentInfo {
         val parser = newParser(docBytes)
         var defaultBox = Box(0f, 0f, 210f, 297f)
         val resPaths = mutableListOf<String>()
@@ -653,10 +647,6 @@ internal object XmindHtmlConverter {
     }
 }
 
-private fun escHtml(s: String): String = s
-    .replace("&", "&amp;")
-    .replace("<", "&lt;")
-    .replace(">", "&gt;")
-    .replace("\"", "&quot;")
+private fun escHtml(s: String): String = DocumentParseSupport.escapeHtml(s)
 
-private fun escAttr(s: String): String = escHtml(s)
+private fun escAttr(s: String): String = DocumentParseSupport.escapeHtml(s)

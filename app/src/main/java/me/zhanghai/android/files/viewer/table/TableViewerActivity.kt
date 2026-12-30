@@ -1,12 +1,6 @@
-/*
- * Copyright (c) 2026 Hai Zhang <dreaming.in.code.zh@gmail.com>
- * All Rights Reserved.
- */
-
 package me.zhanghai.android.files.viewer.table
 
 import android.net.Uri
-import android.util.Xml
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -57,15 +51,14 @@ import me.zhanghai.android.files.ui.AppScaffold
 import me.zhanghai.android.files.ui.queryDisplayName
 import me.zhanghai.android.files.util.copyText
 import me.zhanghai.android.files.util.extraPath
+import me.zhanghai.android.files.viewer.common.DocumentParseSupport
 import me.zhanghai.android.files.viewer.common.LegacyXlsReader
+import me.zhanghai.android.files.viewer.common.ParsedTableSheet
 import me.zhanghai.android.files.viewer.common.ViewerInput
 import me.zhanghai.android.files.viewer.text.detectCharset
-import org.xmlpull.v1.XmlPullParser
 import java.io.BufferedReader
 import java.io.ByteArrayInputStream
 import java.io.InputStreamReader
-import java.nio.charset.StandardCharsets
-import java.util.zip.ZipFile
 
 /**
  * Built-in spreadsheet viewer supporting CSV, TSV, and multi-sheet Excel (.xlsx) files with
@@ -84,11 +77,7 @@ class TableViewerActivity : AppActivity() {
     }
 }
 
-private data class TableSheet(
-    val name: String,
-    val rows: List<List<String>>,
-    val columnCount: Int
-)
+private typealias TableSheet = ParsedTableSheet
 
 private sealed interface TableLoadState {
     data object Loading : TableLoadState
@@ -131,7 +120,7 @@ private fun TableViewerScreen(path: Path?, uri: Uri?, mimeType: String) {
         loadState = try {
             val sheets = when {
                 isXlsx -> ViewerInput.materializeToFile(context, path, uri, "xlsx").use { handle ->
-                    withContext(Dispatchers.IO) { XlsxReader.read(handle.file) }
+                    withContext(Dispatchers.IO) { DocumentParseSupport.readXlsxSheets(handle.file) }
                 }
                 isXls -> ViewerInput.materializeToFile(context, path, uri, "xls").use { handle ->
                     withContext(Dispatchers.IO) {
@@ -141,7 +130,7 @@ private fun TableViewerScreen(path: Path?, uri: Uri?, mimeType: String) {
                     }
                 }
                 isOds -> ViewerInput.materializeToFile(context, path, uri, "ods").use { handle ->
-                    withContext(Dispatchers.IO) { OdsReader.read(handle.file) }
+                    withContext(Dispatchers.IO) { DocumentParseSupport.readOdsSheets(handle.file) }
                 }
                 else -> {
                     val (bytes, _) = ViewerInput.readBytesLimited(context, path, uri, 8 * 1024 * 1024)
@@ -366,55 +355,11 @@ private object CsvReader {
         val text = BufferedReader(InputStreamReader(ByteArrayInputStream(bytes), charset)).readText()
             .removePrefix("\uFEFF")
         val delimiter = if (forceTab) '\t' else detectDelimiter(text)
-        val rows = ArrayList<List<String>>()
-        var currentRow = ArrayList<String>()
-        val cell = StringBuilder()
-        var inQuotes = false
-        var i = 0
-        while (i < text.length && rows.size < MAX_ROWS) {
-            val ch = text[i]
-            if (inQuotes) {
-                if (ch == '"') {
-                    if (i + 1 < text.length && text[i + 1] == '"') {
-                        cell.append('"')
-                        i += 2
-                        continue
-                    } else {
-                        inQuotes = false
-                    }
-                } else {
-                    cell.append(ch)
-                }
-            } else {
-                when (ch) {
-                    '"' -> inQuotes = true
-                    delimiter -> {
-                        currentRow += cell.toString()
-                        cell.setLength(0)
-                    }
-                    '\r' -> {
-                        if (i + 1 < text.length && text[i + 1] == '\n') i++
-                        currentRow += cell.toString()
-                        cell.setLength(0)
-                        rows += currentRow
-                        currentRow = ArrayList()
-                    }
-                    '\n' -> {
-                        currentRow += cell.toString()
-                        cell.setLength(0)
-                        rows += currentRow
-                        currentRow = ArrayList()
-                    }
-                    else -> cell.append(ch)
-                }
-            }
-            i++
-        }
-        if (cell.isNotEmpty() || currentRow.isNotEmpty()) {
-            currentRow += cell.toString()
-            rows += currentRow
-        }
-        val maxCols = rows.maxOfOrNull { it.size } ?: 0
+        val (rows, maxCols) = DocumentParseSupport.parseDelimitedRows(
+            text = text,
+            delimiter = delimiter,
+            maxRows = MAX_ROWS
+        )
         return TableSheet(name = "Sheet", rows = rows, columnCount = maxCols)
     }
 
@@ -426,294 +371,5 @@ private object CsvReader {
             ';' to firstLine.count { it == ';' }
         )
         return counts.maxByOrNull { it.value }?.takeIf { it.value > 0 }?.key ?: ','
-    }
-}
-
-/**
- * Zero-dependency streaming OOXML (.xlsx) workbook reader using Android's XmlPullParser.
- */
-private object XlsxReader {
-    private const val MAX_ROWS_PER_SHEET = 5_000
-    private const val MAX_COLS = 100
-
-    fun read(file: java.io.File): List<TableSheet> {
-        ZipFile(file).use { zip ->
-            val sharedStrings = readSharedStrings(zip)
-            val sheetEntries = readSheetCatalog(zip)
-            return sheetEntries.map { (name, entryPath) ->
-                readSheet(zip, name, entryPath, sharedStrings)
-            }
-        }
-    }
-
-    private fun readSharedStrings(zip: ZipFile): List<String> {
-        val entry = zip.getEntry("xl/sharedStrings.xml") ?: return emptyList()
-        val result = ArrayList<String>()
-        zip.getInputStream(entry).use { stream ->
-            val parser = Xml.newPullParser()
-            parser.setInput(stream, "UTF-8")
-            var event = parser.eventType
-            var inSi = false
-            var inT = false
-            val sb = StringBuilder()
-            while (event != XmlPullParser.END_DOCUMENT) {
-                when (event) {
-                    XmlPullParser.START_TAG -> when (parser.name) {
-                        "si" -> { inSi = true; sb.setLength(0) }
-                        "t" -> if (inSi) inT = true
-                    }
-                    XmlPullParser.TEXT -> if (inSi && inT) sb.append(parser.text)
-                    XmlPullParser.END_TAG -> when (parser.name) {
-                        "t" -> inT = false
-                        "si" -> { inSi = false; result += sb.toString() }
-                    }
-                }
-                event = parser.next()
-            }
-        }
-        return result
-    }
-
-    private fun readSheetCatalog(zip: ZipFile): List<Pair<String, String>> {
-        val rels = HashMap<String, String>()
-        zip.getEntry("xl/_rels/workbook.xml.rels")?.let { relsEntry ->
-            zip.getInputStream(relsEntry).use { stream ->
-                val parser = Xml.newPullParser()
-                parser.setInput(stream, "UTF-8")
-                var event = parser.eventType
-                while (event != XmlPullParser.END_DOCUMENT) {
-                    if (event == XmlPullParser.START_TAG && parser.name == "Relationship") {
-                        val id = parser.getAttributeValue(null, "Id")
-                        val target = parser.getAttributeValue(null, "Target")
-                        if (id != null && target != null) {
-                            rels[id] = if (target.startsWith("/")) {
-                                target.removePrefix("/")
-                            } else {
-                                "xl/${target.removePrefix("xl/")}"
-                            }
-                        }
-                    }
-                    event = parser.next()
-                }
-            }
-        }
-        val sheets = ArrayList<Pair<String, String>>()
-        zip.getEntry("xl/workbook.xml")?.let { wbEntry ->
-            zip.getInputStream(wbEntry).use { stream ->
-                val parser = Xml.newPullParser()
-                parser.setInput(stream, "UTF-8")
-                var event = parser.eventType
-                var idx = 1
-                while (event != XmlPullParser.END_DOCUMENT) {
-                    if (event == XmlPullParser.START_TAG && parser.name == "sheet") {
-                        val name = parser.getAttributeValue(null, "name") ?: "Sheet$idx"
-                        val rId = (0 until parser.attributeCount)
-                            .firstOrNull { parser.getAttributeName(it).endsWith("id") }
-                            ?.let { parser.getAttributeValue(it) }
-                        val target = rId?.let { rels[it] } ?: "xl/worksheets/sheet$idx.xml"
-                        sheets += name to target
-                        idx++
-                    }
-                    event = parser.next()
-                }
-            }
-        }
-        if (sheets.isEmpty()) {
-            val fallback = zip.getEntry("xl/worksheets/sheet1.xml")
-            if (fallback != null) {
-                sheets += "Sheet1" to fallback.name
-            }
-        }
-        return sheets
-    }
-
-    private fun readSheet(
-        zip: ZipFile,
-        name: String,
-        entryPath: String,
-        sharedStrings: List<String>
-    ): TableSheet {
-        val entry = zip.getEntry(entryPath) ?: return TableSheet(name, emptyList(), 0)
-        val rows = ArrayList<List<String>>()
-        var maxCols = 0
-        zip.getInputStream(entry).use { stream ->
-            val parser = Xml.newPullParser()
-            parser.setInput(stream, "UTF-8")
-            var event = parser.eventType
-            var currentRow: MutableList<String>? = null
-            var cellType: String? = null
-            var cellColIndex = 0
-            var inValue = false
-            var inInlineT = false
-            val valueBuilder = StringBuilder()
-
-            while (event != XmlPullParser.END_DOCUMENT && rows.size < MAX_ROWS_PER_SHEET) {
-                when (event) {
-                    XmlPullParser.START_TAG -> when (parser.name) {
-                        "row" -> currentRow = ArrayList()
-                        "c" -> {
-                            cellType = parser.getAttributeValue(null, "t")
-                            val ref = parser.getAttributeValue(null, "r")
-                            cellColIndex = ref?.let(::columnIndexFromRef) ?: (currentRow?.size ?: 0)
-                            valueBuilder.setLength(0)
-                        }
-                        "v" -> inValue = true
-                        "t" -> if (cellType == "inlineStr") inInlineT = true
-                    }
-                    XmlPullParser.TEXT -> {
-                        if (inValue || inInlineT) {
-                            valueBuilder.append(parser.text)
-                        }
-                    }
-                    XmlPullParser.END_TAG -> when (parser.name) {
-                        "v" -> inValue = false
-                        "t" -> inInlineT = false
-                        "c" -> {
-                            val row = currentRow
-                            if (row != null && cellColIndex in 0 until MAX_COLS) {
-                                while (row.size <= cellColIndex) {
-                                    row += ""
-                                }
-                                val raw = valueBuilder.toString()
-                                val decoded = when (cellType) {
-                                    "s" -> raw.toIntOrNull()?.let { sharedStrings.getOrNull(it) }.orEmpty()
-                                    "b" -> if (raw == "1") "TRUE" else "FALSE"
-                                    else -> raw
-                                }
-                                row[cellColIndex] = decoded
-                            }
-                        }
-                        "row" -> {
-                            val row = currentRow
-                            if (row != null) {
-                                if (row.size > maxCols) maxCols = row.size
-                                rows += row
-                            }
-                            currentRow = null
-                        }
-                    }
-                }
-                event = parser.next()
-            }
-        }
-        return TableSheet(name = name, rows = rows, columnCount = maxCols)
-    }
-
-    private fun columnIndexFromRef(ref: String): Int {
-        var col = 0
-        for (ch in ref) {
-            if (ch in 'A'..'Z') {
-                col = col * 26 + (ch - 'A' + 1)
-            } else if (ch in 'a'..'z') {
-                col = col * 26 + (ch - 'a' + 1)
-            } else {
-                break
-            }
-        }
-        return (col - 1).coerceAtLeast(0)
-    }
-}
-
-private object OdsReader {
-    private const val MAX_ROWS_PER_SHEET = 3000
-    private const val MAX_COLS = 100
-
-    fun read(file: java.io.File): List<TableSheet> {
-        ZipFile(file).use { zip ->
-            val contentEntry = zip.getEntry("content.xml") ?: error("Missing content.xml")
-            val sheets = ArrayList<TableSheet>()
-            zip.getInputStream(contentEntry).use { stream ->
-                val parser = Xml.newPullParser()
-                parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-                parser.setInput(stream, "UTF-8")
-
-                var event = parser.eventType
-                var sheetName = ""
-                var rows: MutableList<List<String>>? = null
-                var maxCols = 0
-                var currentRow: MutableList<String>? = null
-                var rowRepeat = 1
-                var cellRepeat = 1
-                var inCell = false
-                var inParagraph = false
-                val cellText = StringBuilder()
-
-                while (event != XmlPullParser.END_DOCUMENT) {
-                    val localName = parser.name?.substringAfter(':')
-                    when (event) {
-                        XmlPullParser.START_TAG -> when (localName) {
-                            "table" -> {
-                                sheetName = attrValue(parser, "name").orEmpty().ifBlank { "Sheet ${sheets.size + 1}" }
-                                rows = ArrayList()
-                                maxCols = 0
-                            }
-                            "table-row" -> if (rows != null && rows.size < MAX_ROWS_PER_SHEET) {
-                                currentRow = ArrayList()
-                                rowRepeat = attrValue(parser, "number-rows-repeated")?.toIntOrNull()?.coerceIn(1, 50) ?: 1
-                            }
-                            "table-cell", "covered-table-cell" -> if (currentRow != null) {
-                                inCell = true
-                                cellRepeat = attrValue(parser, "number-columns-repeated")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
-                                cellText.setLength(0)
-                            }
-                            "p" -> if (inCell) {
-                                if (cellText.isNotEmpty()) cellText.append('\n')
-                                inParagraph = true
-                            }
-                        }
-                        XmlPullParser.TEXT -> if (inParagraph) {
-                            cellText.append(parser.text)
-                        }
-                        XmlPullParser.END_TAG -> when (localName) {
-                            "p" -> inParagraph = false
-                            "table-cell", "covered-table-cell" -> if (inCell) {
-                                val row = currentRow
-                                if (row != null && row.size < MAX_COLS) {
-                                    val text = cellText.toString().trim()
-                                    // Avoid expanding huge trailing empty repeated columns in LibreOffice sheets.
-                                    val count = if (text.isEmpty() && cellRepeat > 20) 1 else cellRepeat.coerceAtMost(MAX_COLS - row.size)
-                                    repeat(count) { row += text }
-                                }
-                                inCell = false
-                            }
-                            "table-row" -> {
-                                val row = currentRow
-                                val sheetRows = rows
-                                if (row != null && sheetRows != null) {
-                                    while (row.isNotEmpty() && row.last().isEmpty()) {
-                                        row.removeAt(row.lastIndex)
-                                    }
-                                    if (row.isNotEmpty()) {
-                                        if (row.size > maxCols) maxCols = row.size
-                                        val repeat = rowRepeat.coerceAtMost(MAX_ROWS_PER_SHEET - sheetRows.size)
-                                        repeat(repeat) { sheetRows += row.toList() }
-                                    }
-                                }
-                                currentRow = null
-                            }
-                            "table" -> {
-                                val sheetRows = rows
-                                if (sheetRows != null) {
-                                    sheets += TableSheet(sheetName, sheetRows, maxCols)
-                                }
-                                rows = null
-                            }
-                        }
-                    }
-                    event = parser.next()
-                }
-            }
-            return sheets.ifEmpty { listOf(TableSheet("Sheet 1", emptyList(), 0)) }
-        }
-    }
-
-    private fun attrValue(parser: XmlPullParser, localAttr: String): String? {
-        for (i in 0 until parser.attributeCount) {
-            val name = parser.getAttributeName(i)
-            if (name == localAttr || name.endsWith(":$localAttr")) {
-                return parser.getAttributeValue(i)
-            }
-        }
-        return null
     }
 }

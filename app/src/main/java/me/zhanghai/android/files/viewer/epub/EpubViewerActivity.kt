@@ -1,8 +1,3 @@
-/*
- * Copyright (c) 2026 Hai Zhang <dreaming.in.code.zh@gmail.com>
- * All Rights Reserved.
- */
-
 package me.zhanghai.android.files.viewer.epub
 
 import android.net.Uri
@@ -73,6 +68,7 @@ import me.zhanghai.android.files.ui.MenuItem
 import me.zhanghai.android.files.ui.OverflowMenu
 import me.zhanghai.android.files.ui.queryDisplayName
 import me.zhanghai.android.files.util.extraPath
+import me.zhanghai.android.files.viewer.common.DocumentParseSupport
 import me.zhanghai.android.files.viewer.common.ReadingProgressStore
 import me.zhanghai.android.files.viewer.common.ReadingSystemBarsEffect
 import me.zhanghai.android.files.viewer.common.ViewerInput
@@ -984,11 +980,6 @@ private object EpubParser {
         return candidates.firstOrNull { zip.getEntry(it) != null }
     }
 
-    private fun resolveZipPath(baseDir: String, href: String): String {
-        val cleanHref = href.substringBefore('#')
-        val joined = if (baseDir.isEmpty()) cleanHref else "$baseDir/$cleanHref"
-        return runCatching {
-            URI.create("https://epub.vfiles/$joined").normalize().path.removePrefix("/")
-        }.getOrDefault(joined)
-    }
+    private fun resolveZipPath(baseDir: String, href: String): String =
+        DocumentParseSupport.normalizeZipPath(baseDir, href.substringBefore('#'))
 }

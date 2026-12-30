@@ -1279,4 +1279,16 @@
     <string name="settings_category_advanced_title">Advanced &amp; system</string>
     <string name="settings_category_advanced_summary">Root strategy, system file picker, archive encoding</string>
     <string name="settings_category_backup_summary">Export or import your app settings</string>
+    <string name="crash_report_title">Crash report</string>
+    <string name="crash_report_title_crashed">Files crashed</string>
+    <string name="crash_report_empty">Crash report file is unavailable.</string>
+    <string name="crash_report_copy">Copy</string>
+    <string name="crash_report_copied">Crash report copied</string>
+    <string name="crash_report_share">Share</string>
+    <string name="crash_report_restart">Restart</string>
+    <string name="settings_crash_reports_title">Crash reports</string>
+    <string name="settings_crash_reports_summary_empty">No crash reports recorded</string>
+    <string name="settings_crash_reports_summary_count_format">%1$d report(s) saved locally</string>
+    <string name="settings_crash_reports_clear">Clear</string>
+    <string name="settings_crash_reports_cleared">Crash reports cleared</string>
 </resources>

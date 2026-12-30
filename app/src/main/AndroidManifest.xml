@@ -754,6 +754,13 @@
         </activity>
 
         <activity
+            android:name="me.zhanghai.android.files.app.CrashReportActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:label="@string/crash_report_title"
+            android:process=":crash" />
+
+        <activity
             android:name="me.zhanghai.android.files.viewer.hex.HexViewerActivity"
             android:exported="false"
             android:label="@string/hex_viewer_title" />

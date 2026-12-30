@@ -1,8 +1,3 @@
-/*
- * Copyright (c) 2026 Hai Zhang <dreaming.in.code.zh@gmail.com>
- * All Rights Reserved.
- */
-
 package me.zhanghai.android.files.provider.clouddrive
 
 import android.os.Parcelable
@@ -91,7 +86,8 @@ internal fun normalizeMd5(raw: String?): String? {
 data class CloudDownloadSpec(
     val url: String,
     val headers: Map<String, String>,
-    val size: Long
+    val size: Long,
+    val fallbackHeaders: List<Map<String, String>> = emptyList()
 )
 
 data class CloudQuotaInfo(

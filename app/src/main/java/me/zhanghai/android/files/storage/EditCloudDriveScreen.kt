@@ -1,8 +1,3 @@
-/*
- * Copyright (c) 2026 Hai Zhang <dreaming.in.code.zh@gmail.com>
- * All Rights Reserved.
- */
-
 package me.zhanghai.android.files.storage
 
 import android.annotation.SuppressLint
@@ -13,11 +8,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import org.json.JSONObject
-import java.io.ByteArrayInputStream
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLDecoder
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,7 +16,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -77,10 +67,17 @@ import me.zhanghai.android.files.provider.clouddrive.CloudDriveType
 import me.zhanghai.android.files.provider.clouddrive.LanzouBackend
 import me.zhanghai.android.files.provider.clouddrive.QuarkUcCookieUtil
 import me.zhanghai.android.files.provider.clouddrive.TianyiBackend
+import me.zhanghai.android.files.provider.common.RemoteHttpClients
 import me.zhanghai.android.files.ui.AppScaffold
 import me.zhanghai.android.files.ui.FormTextField
 import me.zhanghai.android.files.ui.rememberFormFieldState
 import me.zhanghai.android.files.util.takeIfNotEmpty
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.net.URI
+import java.net.URLDecoder
+import java.util.concurrent.atomic.AtomicReference
 
 @Parcelize
 data class EditCloudDriveDestination(
@@ -90,19 +87,74 @@ data class EditCloudDriveDestination(
     @Composable
     override fun Content() {
         val navigator = LocalNavigator.current
-        EditCloudDriveScreen(
-            driveType = driveType,
-            storage = storage,
-            onFinish = navigator::goBack,
-            onCancel = navigator::goBack
-        )
+        EditCloudDriveScreen(driveType, storage, navigator::goBack, navigator::goBack)
     }
 }
 
-private enum class AuthMode {
-    WEB_LOGIN,
-    PASSWORD_LOGIN,
-    IMPORT_TOKEN
+private enum class AuthMode(@StringRes val labelRes: Int) {
+    WEB_LOGIN(R.string.storage_cloud_drive_tab_web_login),
+    PASSWORD_LOGIN(R.string.storage_cloud_drive_tab_password_login),
+    IMPORT_TOKEN(R.string.storage_cloud_drive_tab_import_token)
+}
+
+private data class CloudDriveUiSpec(
+    val modes: List<AuthMode>,
+    @StringRes val addTitleRes: Int,
+    @StringRes val editTitleRes: Int,
+    @StringRes val defaultNameRes: Int,
+    @StringRes val tokenLabelRes: Int,
+    @StringRes val tokenHintRes: Int,
+    val loginUrl: String,
+    val cookieDomains: List<String> = listOf(loginUrl),
+    val supportsRefreshToken: Boolean = false,
+    val desktopUa: String = DEFAULT_DESKTOP_UA
+)
+
+private const val DEFAULT_DESKTOP_UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+private const val UC_DESKTOP_UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+private val WEB_AND_IMPORT = listOf(AuthMode.WEB_LOGIN, AuthMode.IMPORT_TOKEN)
+
+private fun CloudDriveType.uiSpec(): CloudDriveUiSpec = when (this) {
+    CloudDriveType.QUARK -> CloudDriveUiSpec(
+        WEB_AND_IMPORT, R.string.storage_edit_quark_drive_title_add, R.string.storage_edit_quark_drive_title_edit,
+        R.string.storage_quark_drive_default_name, R.string.storage_cloud_drive_cookie_label, R.string.storage_cloud_drive_cookie_hint,
+        "https://pan.quark.cn/?fr=pc&platform=pc", listOf("https://pan.quark.cn", "https://drive-pc.quark.cn")
+    )
+    CloudDriveType.UC -> CloudDriveUiSpec(
+        WEB_AND_IMPORT, R.string.storage_edit_uc_drive_title_add, R.string.storage_edit_uc_drive_title_edit,
+        R.string.storage_uc_drive_default_name, R.string.storage_cloud_drive_cookie_label, R.string.storage_cloud_drive_cookie_hint,
+        "https://drive.uc.cn/", listOf("https://drive.uc.cn", "https://pc-api.uc.cn"), desktopUa = UC_DESKTOP_UA
+    )
+    CloudDriveType.PAN123 -> CloudDriveUiSpec(
+        listOf(AuthMode.PASSWORD_LOGIN, AuthMode.WEB_LOGIN, AuthMode.IMPORT_TOKEN),
+        R.string.storage_edit_pan123_drive_title_add, R.string.storage_edit_pan123_drive_title_edit,
+        R.string.storage_pan123_drive_default_name, R.string.storage_cloud_drive_token_label, R.string.storage_cloud_drive_pan123_token_hint,
+        "https://yun.123pan.cn/"
+    )
+    CloudDriveType.GUANGYA -> CloudDriveUiSpec(
+        listOf(AuthMode.WEB_LOGIN, AuthMode.PASSWORD_LOGIN, AuthMode.IMPORT_TOKEN),
+        R.string.storage_edit_guangya_drive_title_add, R.string.storage_edit_guangya_drive_title_edit,
+        R.string.storage_guangya_drive_default_name, R.string.storage_cloud_drive_token_label, R.string.storage_cloud_drive_guangya_token_hint,
+        "https://www.guangyapan.com/", supportsRefreshToken = true
+    )
+    CloudDriveType.ALIYUN -> CloudDriveUiSpec(
+        WEB_AND_IMPORT, R.string.storage_edit_aliyun_drive_title_add, R.string.storage_edit_aliyun_drive_title_edit,
+        R.string.storage_aliyun_drive_default_name, R.string.storage_cloud_drive_token_label, R.string.storage_cloud_drive_aliyun_token_hint,
+        "https://www.alipan.com/drive/home", supportsRefreshToken = true
+    )
+    CloudDriveType.LANZOU -> CloudDriveUiSpec(
+        WEB_AND_IMPORT, R.string.storage_edit_lanzou_drive_title_add, R.string.storage_edit_lanzou_drive_title_edit,
+        R.string.storage_lanzou_drive_default_name, R.string.storage_cloud_drive_cookie_label, R.string.storage_cloud_drive_lanzou_cookie_hint,
+        "https://pc.woozooo.com/account.php?action=login", listOf("https://pc.woozooo.com", "https://up.woozooo.com")
+    )
+    CloudDriveType.TIANYI -> CloudDriveUiSpec(
+        WEB_AND_IMPORT, R.string.storage_edit_tianyi_drive_title_add, R.string.storage_edit_tianyi_drive_title_edit,
+        R.string.storage_tianyi_drive_default_name, R.string.storage_cloud_drive_cookie_label, R.string.storage_cloud_drive_tianyi_cookie_hint,
+        "https://cloud.189.cn/api/portal/loginUrl.action?redirectURL=https%3A%2F%2Fcloud.189.cn%2Fweb%2Fredirect.html",
+        listOf("https://cloud.189.cn", "https://api.cloud.189.cn")
+    )
 }
 
 @Composable
@@ -113,21 +165,12 @@ private fun EditCloudDriveScreen(
     onCancel: () -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val spec = remember(driveType) { driveType.uiSpec() }
     val nameField = rememberFormFieldState(storage?.customName.orEmpty())
-
-    val modes = remember(driveType) {
-        when (driveType) {
-            CloudDriveType.QUARK, CloudDriveType.UC, CloudDriveType.ALIYUN,
-            CloudDriveType.LANZOU, CloudDriveType.TIANYI ->
-                listOf(AuthMode.WEB_LOGIN, AuthMode.IMPORT_TOKEN)
-            CloudDriveType.PAN123 -> listOf(AuthMode.PASSWORD_LOGIN, AuthMode.WEB_LOGIN, AuthMode.IMPORT_TOKEN)
-            CloudDriveType.GUANGYA -> listOf(AuthMode.WEB_LOGIN, AuthMode.PASSWORD_LOGIN, AuthMode.IMPORT_TOKEN)
-        }
-    }
     var selectedModeIndex by rememberSaveable {
-        mutableIntStateOf(if (storage != null) modes.indexOf(AuthMode.IMPORT_TOKEN).coerceAtLeast(0) else 0)
+        mutableIntStateOf(if (storage != null) spec.modes.indexOf(AuthMode.IMPORT_TOKEN).coerceAtLeast(0) else 0)
     }
-    val activeMode = modes.getOrElse(selectedModeIndex) { modes.first() }
+    val activeMode = spec.modes.getOrElse(selectedModeIndex) { spec.modes.first() }
 
     var accountInput by rememberSaveable { mutableStateOf("") }
     var passwordInput by rememberSaveable { mutableStateOf("") }
@@ -135,107 +178,35 @@ private fun EditCloudDriveScreen(
     var refreshTokenInput by rememberSaveable { mutableStateOf(storage?.refreshToken.orEmpty()) }
     var deviceIdState by rememberSaveable { mutableStateOf(storage?.deviceId.orEmpty()) }
     var deviceSignState by rememberSaveable { mutableStateOf(storage?.deviceSign.orEmpty()) }
-
     var isBusy by rememberSaveable { mutableStateOf(false) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var showWebLoginDialog by rememberSaveable { mutableStateOf(false) }
 
-    fun verifyAndSave(creds: CloudCredentials) {
-        coroutineScope.launch {
-            isBusy = true
-            errorMessage = null
-            try {
-                val (accountInfo, updatedCreds) = withContext(Dispatchers.IO) {
-                    CloudDriveClient.verifyAccount(driveType, creds)
-                }
-                val key = storage?.authority?.accountKey?.takeIf { it.isNotBlank() }
-                    ?: accountInfo.displayName.ifBlank { accountInfo.accountId }
-                val authority = CloudDriveAuthority(driveType, key)
-                CloudDriveStorageAuthenticator.updateCredentials(authority, updatedCreds)
-                val saved = CloudDriveStorage(
-                    id = storage?.id,
-                    customName = nameField.text.takeIfNotEmpty(),
-                    authority = authority,
-                    token = updatedCreds.token,
-                    refreshToken = updatedCreds.refreshToken,
-                    deviceId = updatedCreds.deviceId,
-                    deviceSign = updatedCreds.deviceSign
-                )
-                Storages.addOrReplace(saved)
-                CloudDriveClient.invalidateCache(authority)
-                RemoteStorageQuotaManager.invalidateAndRefresh(saved)
-                onFinish()
-            } catch (e: Exception) {
-                errorMessage = e.message ?: e.toString()
-            } finally {
-                isBusy = false
-            }
+    suspend fun verifyAndPersist(creds: CloudCredentials) {
+        val (accountInfo, updatedCreds) = withContext(Dispatchers.IO) {
+            CloudDriveClient.verifyAccount(driveType, creds)
         }
+        val key = storage?.authority?.accountKey?.takeIf { it.isNotBlank() }
+            ?: accountInfo.displayName.ifBlank { accountInfo.accountId }
+        val authority = CloudDriveAuthority(driveType, key)
+        CloudDriveStorageAuthenticator.updateCredentials(authority, updatedCreds)
+        val saved = CloudDriveStorage(
+            storage?.id, nameField.text.takeIfNotEmpty(), authority,
+            updatedCreds.token, updatedCreds.refreshToken, updatedCreds.deviceId, updatedCreds.deviceSign
+        )
+        Storages.addOrReplace(saved)
+        CloudDriveClient.invalidateCache(authority)
+        RemoteStorageQuotaManager.invalidateAndRefresh(saved)
+        onFinish()
     }
 
-    fun submitPasswordLogin() {
-        coroutineScope.launch {
-            isBusy = true
-            errorMessage = null
-            try {
-                val creds = withContext(Dispatchers.IO) {
-                    when (driveType) {
-                        CloudDriveType.PAN123 -> CloudDriveClient.loginPan123(accountInput, passwordInput)
-                        CloudDriveType.GUANGYA -> CloudDriveClient.loginGuangYa(accountInput, passwordInput)
-                        else -> error("Password login unsupported for $driveType")
-                    }
-                }
-                tokenInput = creds.token
-                refreshTokenInput = creds.refreshToken
-                deviceIdState = creds.deviceId
-                deviceSignState = creds.deviceSign
-                val (accountInfo, updatedCreds) = withContext(Dispatchers.IO) {
-                    CloudDriveClient.verifyAccount(driveType, creds)
-                }
-                val key = storage?.authority?.accountKey?.takeIf { it.isNotBlank() }
-                    ?: accountInfo.displayName.ifBlank { accountInfo.accountId }
-                val authority = CloudDriveAuthority(driveType, key)
-                CloudDriveStorageAuthenticator.updateCredentials(authority, updatedCreds)
-                val saved = CloudDriveStorage(
-                    id = storage?.id,
-                    customName = nameField.text.takeIfNotEmpty(),
-                    authority = authority,
-                    token = updatedCreds.token,
-                    refreshToken = updatedCreds.refreshToken,
-                    deviceId = updatedCreds.deviceId,
-                    deviceSign = updatedCreds.deviceSign
-                )
-                Storages.addOrReplace(saved)
-                CloudDriveClient.invalidateCache(authority)
-                RemoteStorageQuotaManager.invalidateAndRefresh(saved)
-                onFinish()
-            } catch (e: Exception) {
-                errorMessage = e.message ?: e.toString()
-                isBusy = false
-            }
-        }
+    fun runBusy(block: suspend () -> Unit) = coroutineScope.launch {
+        isBusy = true
+        errorMessage = null
+        try { block() } catch (e: Exception) { errorMessage = e.message ?: e.toString() } finally { isBusy = false }
     }
 
-    val titleRes = when (driveType) {
-        CloudDriveType.QUARK -> if (storage != null) R.string.storage_edit_quark_drive_title_edit else R.string.storage_edit_quark_drive_title_add
-        CloudDriveType.UC -> if (storage != null) R.string.storage_edit_uc_drive_title_edit else R.string.storage_edit_uc_drive_title_add
-        CloudDriveType.PAN123 -> if (storage != null) R.string.storage_edit_pan123_drive_title_edit else R.string.storage_edit_pan123_drive_title_add
-        CloudDriveType.GUANGYA -> if (storage != null) R.string.storage_edit_guangya_drive_title_edit else R.string.storage_edit_guangya_drive_title_add
-        CloudDriveType.ALIYUN -> if (storage != null) R.string.storage_edit_aliyun_drive_title_edit else R.string.storage_edit_aliyun_drive_title_add
-        CloudDriveType.LANZOU -> if (storage != null) R.string.storage_edit_lanzou_drive_title_edit else R.string.storage_edit_lanzou_drive_title_add
-        CloudDriveType.TIANYI -> if (storage != null) R.string.storage_edit_tianyi_drive_title_edit else R.string.storage_edit_tianyi_drive_title_add
-    }
-    val defaultNameRes = when (driveType) {
-        CloudDriveType.QUARK -> R.string.storage_quark_drive_default_name
-        CloudDriveType.UC -> R.string.storage_uc_drive_default_name
-        CloudDriveType.PAN123 -> R.string.storage_pan123_drive_default_name
-        CloudDriveType.GUANGYA -> R.string.storage_guangya_drive_default_name
-        CloudDriveType.ALIYUN -> R.string.storage_aliyun_drive_default_name
-        CloudDriveType.LANZOU -> R.string.storage_lanzou_drive_default_name
-        CloudDriveType.TIANYI -> R.string.storage_tianyi_drive_default_name
-    }
-
-    AppScaffold(title = stringResource(titleRes)) { contentPadding ->
+    AppScaffold(title = stringResource(if (storage != null) spec.editTitleRes else spec.addTitleRes)) { contentPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -253,47 +224,31 @@ private fun EditCloudDriveScreen(
                 FormTextField(
                     field = nameField,
                     label = stringResource(R.string.storage_edit_webdav_server_name),
-                    placeholder = stringResource(defaultNameRes)
+                    placeholder = stringResource(spec.defaultNameRes)
                 )
 
                 if (storage != null) {
                     Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                        ),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 text = stringResource(R.string.storage_cloud_drive_account_label),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Text(
-                                text = storage.authority.accountKey,
-                                style = MaterialTheme.typography.bodyLarge
-                            )
+                            Text(text = storage.authority.accountKey, style = MaterialTheme.typography.bodyLarge)
                         }
                     }
                 }
 
                 PrimaryTabRow(selectedTabIndex = selectedModeIndex) {
-                    modes.forEachIndexed { index, mode ->
-                        val labelRes = when (mode) {
-                            AuthMode.WEB_LOGIN -> R.string.storage_cloud_drive_tab_web_login
-                            AuthMode.PASSWORD_LOGIN -> R.string.storage_cloud_drive_tab_password_login
-                            AuthMode.IMPORT_TOKEN -> R.string.storage_cloud_drive_tab_import_token
-                        }
+                    spec.modes.forEachIndexed { index, mode ->
                         Tab(
                             selected = selectedModeIndex == index,
-                            onClick = {
-                                selectedModeIndex = index
-                                errorMessage = null
-                            },
-                            text = { Text(stringResource(labelRes)) }
+                            onClick = { selectedModeIndex = index; errorMessage = null },
+                            text = { Text(stringResource(mode.labelRes)) }
                         )
                     }
                 }
@@ -309,9 +264,7 @@ private fun EditCloudDriveScreen(
                             onClick = { showWebLoginDialog = true },
                             enabled = !isBusy,
                             modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(stringResource(R.string.storage_cloud_drive_open_web_login))
-                        }
+                        ) { Text(stringResource(R.string.storage_cloud_drive_open_web_login)) }
                     }
 
                     AuthMode.PASSWORD_LOGIN -> {
@@ -334,42 +287,39 @@ private fun EditCloudDriveScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                         Button(
-                            onClick = ::submitPasswordLogin,
+                            onClick = {
+                                runBusy {
+                                    val creds = withContext(Dispatchers.IO) {
+                                        when (driveType) {
+                                            CloudDriveType.PAN123 -> CloudDriveClient.loginPan123(accountInput, passwordInput)
+                                            CloudDriveType.GUANGYA -> CloudDriveClient.loginGuangYa(accountInput, passwordInput)
+                                            else -> error("Password login unsupported for $driveType")
+                                        }
+                                    }
+                                    tokenInput = creds.token
+                                    refreshTokenInput = creds.refreshToken
+                                    deviceIdState = creds.deviceId
+                                    deviceSignState = creds.deviceSign
+                                    verifyAndPersist(creds)
+                                }
+                            },
                             enabled = !isBusy && accountInput.isNotBlank() && passwordInput.isNotEmpty(),
                             modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(stringResource(R.string.storage_cloud_drive_sign_in_and_save))
-                        }
+                        ) { Text(stringResource(R.string.storage_cloud_drive_sign_in_and_save)) }
                     }
 
                     AuthMode.IMPORT_TOKEN -> {
-                        val tokenLabelRes = when (driveType) {
-                            CloudDriveType.QUARK, CloudDriveType.UC,
-                            CloudDriveType.LANZOU, CloudDriveType.TIANYI ->
-                                R.string.storage_cloud_drive_cookie_label
-                            CloudDriveType.PAN123, CloudDriveType.GUANGYA,
-                            CloudDriveType.ALIYUN ->
-                                R.string.storage_cloud_drive_token_label
-                        }
-                        val tokenHintRes = when (driveType) {
-                            CloudDriveType.QUARK, CloudDriveType.UC -> R.string.storage_cloud_drive_cookie_hint
-                            CloudDriveType.PAN123 -> R.string.storage_cloud_drive_pan123_token_hint
-                            CloudDriveType.GUANGYA -> R.string.storage_cloud_drive_guangya_token_hint
-                            CloudDriveType.ALIYUN -> R.string.storage_cloud_drive_aliyun_token_hint
-                            CloudDriveType.LANZOU -> R.string.storage_cloud_drive_lanzou_cookie_hint
-                            CloudDriveType.TIANYI -> R.string.storage_cloud_drive_tianyi_cookie_hint
-                        }
                         OutlinedTextField(
                             value = tokenInput,
                             onValueChange = { tokenInput = it },
-                            label = { Text(stringResource(tokenLabelRes)) },
-                            placeholder = { Text(stringResource(tokenHintRes)) },
+                            label = { Text(stringResource(spec.tokenLabelRes)) },
+                            placeholder = { Text(stringResource(spec.tokenHintRes)) },
                             minLines = 3,
                             maxLines = 6,
                             enabled = !isBusy,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        if (driveType == CloudDriveType.GUANGYA || driveType == CloudDriveType.ALIYUN) {
+                        if (spec.supportsRefreshToken) {
                             OutlinedTextField(
                                 value = refreshTokenInput,
                                 onValueChange = { refreshTokenInput = it },
@@ -381,40 +331,29 @@ private fun EditCloudDriveScreen(
                         }
                         Button(
                             onClick = {
-                                verifyAndSave(
-                                    CloudCredentials(
-                                        token = tokenInput.trim(),
-                                        refreshToken = refreshTokenInput.trim(),
-                                        deviceId = deviceIdState,
-                                        deviceSign = deviceSignState
+                                runBusy {
+                                    verifyAndPersist(
+                                        CloudCredentials(tokenInput.trim(), refreshTokenInput.trim(), deviceIdState, deviceSignState)
                                     )
-                                )
+                                }
                             },
                             enabled = !isBusy && tokenInput.isNotBlank(),
                             modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(stringResource(R.string.storage_cloud_drive_verify_and_save))
-                        }
+                        ) { Text(stringResource(R.string.storage_cloud_drive_verify_and_save)) }
                     }
                 }
 
                 if (isBusy) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator()
-                    }
+                    ) { CircularProgressIndicator() }
                 }
 
                 errorMessage?.let { msg ->
                     Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer
-                        ),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
@@ -429,40 +368,28 @@ private fun EditCloudDriveScreen(
 
             Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
                 if (storage != null) {
-                    TextButton(
-                        onClick = {
-                            Storages.remove(storage)
-                            onFinish()
-                        },
-                        enabled = !isBusy
-                    ) {
+                    TextButton(onClick = { Storages.remove(storage); onFinish() }, enabled = !isBusy) {
                         Text(stringResource(R.string.remove))
                     }
                 }
                 Spacer(modifier = Modifier.weight(1f))
-                TextButton(onClick = onCancel, enabled = !isBusy) {
-                    Text(stringResource(android.R.string.cancel))
-                }
+                TextButton(onClick = onCancel, enabled = !isBusy) { Text(stringResource(android.R.string.cancel)) }
                 if (storage != null && activeMode != AuthMode.IMPORT_TOKEN) {
                     TextButton(
                         onClick = {
                             val updated = CloudDriveStorage(
-                                id = storage.id,
-                                customName = nameField.text.takeIfNotEmpty(),
-                                authority = storage.authority,
-                                token = tokenInput.ifBlank { storage.token },
-                                refreshToken = refreshTokenInput.ifBlank { storage.refreshToken },
-                                deviceId = deviceIdState.ifBlank { storage.deviceId },
-                                deviceSign = deviceSignState.ifBlank { storage.deviceSign }
+                                storage.id, nameField.text.takeIfNotEmpty(), storage.authority,
+                                tokenInput.ifBlank { storage.token },
+                                refreshTokenInput.ifBlank { storage.refreshToken },
+                                deviceIdState.ifBlank { storage.deviceId },
+                                deviceSignState.ifBlank { storage.deviceSign }
                             )
                             Storages.addOrReplace(updated)
                             RemoteStorageQuotaManager.invalidateAndRefresh(updated)
                             onFinish()
                         },
                         enabled = !isBusy
-                    ) {
-                        Text(stringResource(R.string.save))
-                    }
+                    ) { Text(stringResource(R.string.save)) }
                 }
             }
         }
@@ -471,204 +398,81 @@ private fun EditCloudDriveScreen(
     if (showWebLoginDialog) {
         CloudDriveWebLoginDialog(
             driveType = driveType,
+            spec = spec,
             onDismiss = { showWebLoginDialog = false },
-            onCredentialsCaptured = { capturedCreds ->
+            onCredentialsCaptured = { captured ->
                 showWebLoginDialog = false
-                tokenInput = capturedCreds.token
-                if (capturedCreds.refreshToken.isNotBlank()) {
-                    refreshTokenInput = capturedCreds.refreshToken
-                }
-                if (capturedCreds.deviceId.isNotBlank()) {
-                    deviceIdState = capturedCreds.deviceId
-                }
-                if (capturedCreds.deviceSign.isNotBlank()) {
-                    deviceSignState = capturedCreds.deviceSign
-                }
-                verifyAndSave(
-                    CloudCredentials(
-                        token = capturedCreds.token,
-                        refreshToken = capturedCreds.refreshToken.ifBlank { refreshTokenInput },
-                        deviceId = capturedCreds.deviceId.ifBlank { deviceIdState },
-                        deviceSign = capturedCreds.deviceSign.ifBlank { deviceSignState }
+                tokenInput = captured.token
+                if (captured.refreshToken.isNotBlank()) refreshTokenInput = captured.refreshToken
+                if (captured.deviceId.isNotBlank()) deviceIdState = captured.deviceId
+                if (captured.deviceSign.isNotBlank()) deviceSignState = captured.deviceSign
+                runBusy {
+                    verifyAndPersist(
+                        CloudCredentials(
+                            captured.token,
+                            captured.refreshToken.ifBlank { refreshTokenInput },
+                            captured.deviceId.ifBlank { deviceIdState },
+                            captured.deviceSign.ifBlank { deviceSignState }
+                        )
                     )
-                )
+                }
             }
         )
     }
 }
 
 private class CloudAuthJsBridge(
-    private val onGuangYaCaptured: (
-        accessToken: String,
-        refreshToken: String,
-        deviceId: String,
-        deviceSign: String
-    ) -> Unit
+    private val isAllowedOrigin: () -> Boolean,
+    private val onGuangYaCaptured: (String, String, String, String) -> Unit
 ) {
     @JavascriptInterface
-    fun onGuangYaAuth(
-        accessToken: String?,
-        refreshToken: String?,
-        deviceId: String?,
-        deviceSign: String?
-    ) {
+    fun onGuangYaAuth(accessToken: String?, refreshToken: String?, deviceId: String?, deviceSign: String?) {
+        if (!isAllowedOrigin()) return
         val token = accessToken?.trim().orEmpty()
         if (token.isBlank()) return
-        onGuangYaCaptured(
-            token,
-            refreshToken?.trim().orEmpty(),
-            decodeUrlParam(deviceId),
-            decodeUrlParam(deviceSign)
-        )
+        onGuangYaCaptured(token, refreshToken?.trim().orEmpty(), decodeParam(deviceId), decodeParam(deviceSign))
     }
 
-    private fun decodeUrlParam(raw: String?): String {
-        val value = raw?.trim().orEmpty()
-        if (value.isBlank()) return ""
-        return runCatching { URLDecoder.decode(value, "UTF-8") }.getOrDefault(value)
-    }
+    private fun decodeParam(raw: String?): String =
+        raw?.trim()?.takeIf { it.isNotEmpty() }?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }.orEmpty()
 }
 
-private const val GUANGYA_HOOK_JS = """
-(function() {
-  if (window.__filesGyHookInstalled) return;
-  window.__filesGyHookInstalled = true;
-  var capturedDeviceId = '';
-  var capturedDeviceSign = '';
+private fun unquoteJsString(raw: String?): String {
+    val t = raw?.trim().orEmpty()
+    return if (t.startsWith("\"") && t.endsWith("\"") && t.length >= 2) {
+        runCatching { JSONObject("{\"v\":$t}").getString("v") }.getOrDefault("")
+    } else t
+}
 
-  function recordHeaders(headers) {
-    if (!headers) return;
-    try {
-      if (typeof headers.forEach === 'function') {
-        headers.forEach(function(v, k) {
-          var lk = String(k || '').toLowerCase();
-          if (lk === 'x-device-id' && v) capturedDeviceId = String(v);
-          if (lk === 'x-device-sign' && v) capturedDeviceSign = String(v);
-        });
-      } else if (typeof headers === 'object') {
-        for (var k in headers) {
-          var lk = String(k || '').toLowerCase();
-          if (lk === 'x-device-id' && headers[k]) capturedDeviceId = String(headers[k]);
-          if (lk === 'x-device-sign' && headers[k]) capturedDeviceSign = String(headers[k]);
-        }
-      }
-    } catch (e) {}
-  }
+private fun isGuangYaHost(url: String?): Boolean {
+    val host = runCatching { URI(url.orEmpty()).host.orEmpty().lowercase() }.getOrDefault("")
+    return host == "guangyapan.com" || host.endsWith(".guangyapan.com")
+}
 
-  function tryNotifyFromJson(obj) {
-    if (!obj || typeof obj !== 'object') return;
-    var data = (obj.data && typeof obj.data === 'object') ? obj.data : obj;
-    var access = data.access_token || data.accessToken || obj.access_token || obj.accessToken || '';
-    var refresh = data.refresh_token || data.refreshToken || obj.refresh_token || obj.refreshToken || '';
-    if (access && window.__filesCloudBridge && window.__filesCloudBridge.onGuangYaAuth) {
-      window.__filesCloudBridge.onGuangYaAuth(
-        String(access),
-        refresh ? String(refresh) : '',
-        capturedDeviceId,
-        capturedDeviceSign
-      );
-    }
-  }
+private const val GUANGYA_HOOK_JS =
+    "(function(){if(window.__filesGyHookInstalled)return;window.__filesGyHookInstalled=true;var d='',s='';" +
+    "function rec(h){if(!h)return;try{if(typeof h.forEach==='function'){h.forEach(function(v,k){var l=String(k||'').toLowerCase();if(l==='x-device-id'&&v)d=String(v);if(l==='x-device-sign'&&v)s=String(v);});}else if(typeof h==='object'){for(var k in h){var l=String(k||'').toLowerCase();if(l==='x-device-id'&&h[k])d=String(h[k]);if(l==='x-device-sign'&&h[k])s=String(h[k]);}}}catch(e){}}" +
+    "function notify(o){if(!o||typeof o!=='object')return;var x=(o.data&&typeof o.data==='object')?o.data:o;var a=x.access_token||x.accessToken||o.access_token||o.accessToken||'';var r=x.refresh_token||x.refreshToken||o.refresh_token||o.refreshToken||'';if(a&&window.__filesCloudBridge&&window.__filesCloudBridge.onGuangYaAuth){window.__filesCloudBridge.onGuangYaAuth(String(a),r?String(r):'',d,s);}}" +
+    "function isAuth(u){return u.indexOf('guangyapan.com')!==-1&&(u.indexOf('/auth/')!==-1||u.indexOf('signin')!==-1||u.indexOf('token')!==-1);}" +
+    "if(window.fetch){var of=window.fetch;window.fetch=function(i,n){try{if(n&&n.headers)rec(n.headers);if(i&&i.headers)rec(i.headers);}catch(e){}return of.apply(this,arguments).then(function(r){try{var u=(typeof i==='string')?i:(i&&i.url)||'';if(isAuth(u))r.clone().text().then(function(t){try{notify(JSON.parse(t));}catch(e){}});}catch(e){}return r;});};}" +
+    "var oo=XMLHttpRequest.prototype.open,oh=XMLHttpRequest.prototype.setRequestHeader,os=XMLHttpRequest.prototype.send;" +
+    "XMLHttpRequest.prototype.open=function(m,u){this.__gyUrl=u?String(u):'';return oo.apply(this,arguments);};" +
+    "XMLHttpRequest.prototype.setRequestHeader=function(k,v){var l=String(k||'').toLowerCase();if(l==='x-device-id'&&v)d=String(v);if(l==='x-device-sign'&&v)s=String(v);return oh.apply(this,arguments);};" +
+    "XMLHttpRequest.prototype.send=function(){this.addEventListener('load',function(){try{if(isAuth(this.__gyUrl||''))notify(JSON.parse(this.responseText||'{}'));}catch(e){}});return os.apply(this,arguments);};})();"
 
-  if (window.fetch) {
-    var origFetch = window.fetch;
-    window.fetch = function(input, init) {
-      try {
-        if (init && init.headers) recordHeaders(init.headers);
-        if (input && input.headers) recordHeaders(input.headers);
-      } catch (e) {}
-      return origFetch.apply(this, arguments).then(function(resp) {
-        try {
-          var url = (typeof input === 'string') ? input : (input && input.url) || '';
-          if (url.indexOf('guangyapan.com') !== -1 && (url.indexOf('/auth/') !== -1 || url.indexOf('signin') !== -1 || url.indexOf('token') !== -1)) {
-            resp.clone().text().then(function(txt) {
-              try { tryNotifyFromJson(JSON.parse(txt)); } catch (e) {}
-            });
-          }
-        } catch (e) {}
-        return resp;
-      });
-    };
-  }
+private const val GUANGYA_STORAGE_SCAN_JS =
+    "(function(){try{var a='',r='',d='',g='';function scan(o){if(!o||typeof o!=='object')return;a=a||o.access_token||o.accessToken||'';r=r||o.refresh_token||o.refreshToken||'';d=d||o.deviceId||o.device_id||o.did||'';g=g||o.deviceSign||o.device_sign||'';for(var k in o){if(Object.prototype.hasOwnProperty.call(o,k)&&o[k]&&typeof o[k]==='object')scan(o[k]);}}" +
+    "var st=[window.localStorage,window.sessionStorage];for(var s=0;s<st.length;s++){var t=st[s];if(!t)continue;for(var i=0;i<t.length;i++){var k=t.key(i),v=t.getItem(k)||'';if(!v)continue;var l=String(k).toLowerCase();if(l==='access_token'||l==='accesstoken')a=a||v;if(l==='refresh_token'||l==='refreshtoken')r=r||v;if(v[0]==='{'||v[0]==='['){try{scan(JSON.parse(v));}catch(e){}}}}" +
+    "return a?JSON.stringify({access_token:String(a),refresh_token:r?String(r):'',device_id:d?String(d):'',device_sign:g?String(g):''}):'';}catch(e){return '';}})()"
 
-  var origOpen = XMLHttpRequest.prototype.open;
-  var origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
-  var origSend = XMLHttpRequest.prototype.send;
-  XMLHttpRequest.prototype.open = function(method, url) {
-    this.__gyUrl = url ? String(url) : '';
-    return origOpen.apply(this, arguments);
-  };
-  XMLHttpRequest.prototype.setRequestHeader = function(k, v) {
-    var lk = String(k || '').toLowerCase();
-    if (lk === 'x-device-id' && v) capturedDeviceId = String(v);
-    if (lk === 'x-device-sign' && v) capturedDeviceSign = String(v);
-    return origSetHeader.apply(this, arguments);
-  };
-  XMLHttpRequest.prototype.send = function() {
-    this.addEventListener('load', function() {
-      try {
-        var url = this.__gyUrl || '';
-        if (url.indexOf('guangyapan.com') !== -1 && (url.indexOf('/auth/') !== -1 || url.indexOf('signin') !== -1 || url.indexOf('token') !== -1)) {
-          tryNotifyFromJson(JSON.parse(this.responseText || '{}'));
-        }
-      } catch (e) {}
-    });
-    return origSend.apply(this, arguments);
-  };
-})();
-"""
-
-private const val GUANGYA_STORAGE_SCAN_JS = """
-(function() {
-  try {
-    var foundAccess = '';
-    var foundRefresh = '';
-    var foundDid = '';
-    var foundSign = '';
-    function scanObj(obj) {
-      if (!obj || typeof obj !== 'object') return;
-      if (!foundAccess) foundAccess = obj.access_token || obj.accessToken || '';
-      if (!foundRefresh) foundRefresh = obj.refresh_token || obj.refreshToken || '';
-      if (!foundDid) foundDid = obj.deviceId || obj.device_id || obj.did || '';
-      if (!foundSign) foundSign = obj.deviceSign || obj.device_sign || '';
-      for (var k in obj) {
-        if (Object.prototype.hasOwnProperty.call(obj, k)) {
-          var v = obj[k];
-          if (v && typeof v === 'object') scanObj(v);
-        }
-      }
-    }
-    var stores = [window.localStorage, window.sessionStorage];
-    for (var s = 0; s < stores.length; s++) {
-      var st = stores[s];
-      if (!st) continue;
-      for (var i = 0; i < st.length; i++) {
-        var key = st.key(i);
-        var val = st.getItem(key) || '';
-        if (!val) continue;
-        var lk = String(key).toLowerCase();
-        if (lk === 'access_token' || lk === 'accesstoken') foundAccess = foundAccess || val;
-        if (lk === 'refresh_token' || lk === 'refreshtoken') foundRefresh = foundRefresh || val;
-        if (val.charAt(0) === '{' || val.charAt(0) === '[') {
-          try { scanObj(JSON.parse(val)); } catch (e) {}
-        }
-      }
-    }
-    if (!foundAccess) return '';
-    return JSON.stringify({
-      access_token: String(foundAccess),
-      refresh_token: foundRefresh ? String(foundRefresh) : '',
-      device_id: foundDid ? String(foundDid) : '',
-      device_sign: foundSign ? String(foundSign) : ''
-    });
-  } catch (e) { return ''; }
-})()
-"""
+private const val DESKTOP_SPOOF_SCRIPT =
+    "(function(){try{Object.defineProperty(navigator,'platform',{get:function(){return 'Win32';},configurable:true});Object.defineProperty(navigator,'maxTouchPoints',{get:function(){return 0;},configurable:true});Object.defineProperty(navigator,'userAgentData',{get:function(){return{brands:[{brand:'Chromium',version:'131'},{brand:'Google Chrome',version:'131'},{brand:'Not_A Brand',version:'24'}],mobile:false,platform:'Windows',getHighEntropyValues:function(){return Promise.resolve({platform:'Windows',mobile:false});}};},configurable:true});}catch(e){}})();"
 
 @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 @Composable
 private fun CloudDriveWebLoginDialog(
     driveType: CloudDriveType,
+    spec: CloudDriveUiSpec,
     onDismiss: () -> Unit,
     onCredentialsCaptured: (CloudCredentials) -> Unit
 ) {
@@ -676,30 +480,7 @@ private fun CloudDriveWebLoginDialog(
     val coroutineScope = rememberCoroutineScope()
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var delivered by remember { mutableStateOf(false) }
-
-    val loginUrl = when (driveType) {
-        CloudDriveType.QUARK -> "https://pan.quark.cn/?fr=pc&platform=pc"
-        CloudDriveType.UC -> "https://drive.uc.cn/"
-        CloudDriveType.PAN123 -> "https://yun.123pan.cn/"
-        CloudDriveType.GUANGYA -> "https://www.guangyapan.com/"
-        CloudDriveType.ALIYUN -> "https://www.alipan.com/drive/home"
-        CloudDriveType.LANZOU -> "https://pc.woozooo.com/account.php?action=login"
-        CloudDriveType.TIANYI ->
-            "https://cloud.189.cn/api/portal/loginUrl.action?redirectURL=https%3A%2F%2Fcloud.189.cn%2Fweb%2Fredirect.html"
-    }
-    val cookieDomains = when (driveType) {
-        CloudDriveType.QUARK -> listOf("https://pan.quark.cn", "https://drive-pc.quark.cn")
-        CloudDriveType.UC -> listOf("https://drive.uc.cn", "https://pc-api.uc.cn")
-        CloudDriveType.LANZOU -> listOf("https://pc.woozooo.com", "https://up.woozooo.com")
-        CloudDriveType.TIANYI -> listOf("https://cloud.189.cn", "https://api.cloud.189.cn")
-        else -> listOf(loginUrl)
-    }
-    val desktopUa = when (driveType) {
-        CloudDriveType.UC ->
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        else ->
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
-    }
+    val lastLoadedUrl = remember(spec.loginUrl) { AtomicReference(spec.loginUrl) }
 
     fun deliverOnce(creds: CloudCredentials) {
         if (delivered || creds.token.isBlank()) return
@@ -707,115 +488,59 @@ private fun CloudDriveWebLoginDialog(
         onCredentialsCaptured(creds)
     }
 
-    fun tryExtract(manual: Boolean) {
+    fun tryExtract(manual: Boolean, flushCookies: Boolean = manual) {
         if (delivered) return
         val wv = webViewRef ?: return
         when (driveType) {
-            CloudDriveType.PAN123 -> {
-                wv.evaluateJavascript(
-                    "(function(){try{return localStorage.getItem('authorToken')||'';}catch(e){return '';}})()"
-                ) { raw ->
-                    val cleaned = raw?.trim()?.trim('"')?.takeIf { it.isNotBlank() && it != "null" }
-                    if (cleaned != null) {
-                        deliverOnce(CloudCredentials(token = cleaned))
-                    }
-                }
+            CloudDriveType.PAN123 -> wv.evaluateJavascript(
+                "(function(){try{return localStorage.getItem('authorToken')||'';}catch(e){return '';}})()"
+            ) { raw ->
+                unquoteJsString(raw).takeIf { it.isNotBlank() && it != "null" }?.let { deliverOnce(CloudCredentials(it)) }
             }
-            CloudDriveType.GUANGYA -> {
-                wv.evaluateJavascript(GUANGYA_HOOK_JS, null)
-                wv.evaluateJavascript(GUANGYA_STORAGE_SCAN_JS) { raw ->
-                    val unquoted = raw?.trim()?.let {
-                        if (it.startsWith("\"") && it.endsWith("\"") && it.length >= 2) {
-                            runCatching { JSONObject("{\"v\":$it}").getString("v") }.getOrDefault("")
+            CloudDriveType.GUANGYA, CloudDriveType.ALIYUN -> {
+                if (driveType == CloudDriveType.GUANGYA) {
+                    if (!isGuangYaHost(lastLoadedUrl.get())) return
+                    wv.evaluateJavascript(GUANGYA_HOOK_JS, null)
+                }
+                val js = if (driveType == CloudDriveType.GUANGYA) GUANGYA_STORAGE_SCAN_JS
+                else "(function(){try{return localStorage.getItem('token')||'';}catch(e){return '';}})()"
+                wv.evaluateJavascript(js) { raw ->
+                    val jsonStr = unquoteJsString(raw)
+                    if (!jsonStr.startsWith("{")) return@evaluateJavascript
+                    runCatching {
+                        val obj = JSONObject(jsonStr)
+                        val access = obj.optString("access_token")
+                        val refresh = obj.optString("refresh_token")
+                        val ready = if (driveType == CloudDriveType.GUANGYA) {
+                            access.isNotBlank() && (manual || refresh.isNotBlank())
                         } else {
-                            it
+                            access.isNotBlank() || (manual && refresh.isNotBlank())
                         }
-                    }.orEmpty()
-                    if (unquoted.startsWith("{")) {
-                        runCatching {
-                            val obj = JSONObject(unquoted)
-                            val access = obj.optString("access_token")
-                            val refresh = obj.optString("refresh_token")
-                            val did = obj.optString("device_id")
-                            val sign = obj.optString("device_sign")
-                            if (access.isNotBlank() && (manual || refresh.isNotBlank())) {
-                                deliverOnce(
-                                    CloudCredentials(
-                                        token = access,
-                                        refreshToken = refresh,
-                                        deviceId = did,
-                                        deviceSign = sign
-                                    )
+                        if (ready) {
+                            deliverOnce(
+                                CloudCredentials(
+                                    token = access.ifBlank { refresh },
+                                    refreshToken = refresh,
+                                    deviceId = obj.optString("device_id"),
+                                    deviceSign = obj.optString("device_sign")
                                 )
-                            }
+                            )
                         }
                     }
                 }
             }
-            CloudDriveType.ALIYUN -> {
-                wv.evaluateJavascript(
-                    "(function(){try{return localStorage.getItem('token')||'';}catch(e){return '';}})()"
-                ) { raw ->
-                    val unquoted = raw?.trim()?.let {
-                        if (it.startsWith("\"") && it.endsWith("\"") && it.length >= 2) {
-                            runCatching { JSONObject("{\"v\":$it}").getString("v") }.getOrDefault("")
-                        } else {
-                            it
-                        }
-                    }.orEmpty()
-                    if (unquoted.startsWith("{")) {
-                        runCatching {
-                            val obj = JSONObject(unquoted)
-                            val access = obj.optString("access_token")
-                            val refresh = obj.optString("refresh_token")
-                            val did = obj.optString("device_id")
-                            if (access.isNotBlank() || (manual && refresh.isNotBlank())) {
-                                deliverOnce(
-                                    CloudCredentials(
-                                        token = access.ifBlank { refresh },
-                                        refreshToken = refresh,
-                                        deviceId = did
-                                    )
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            CloudDriveType.LANZOU -> {
+            CloudDriveType.LANZOU, CloudDriveType.TIANYI, CloudDriveType.QUARK, CloudDriveType.UC -> {
                 val cm = CookieManager.getInstance()
-                cm.flush()
-                val mergedCookie = QuarkUcCookieUtil.mergeCookieStrings(
-                    *cookieDomains.map { cm.getCookie(it).orEmpty() }.toTypedArray()
+                if (flushCookies) cm.flush()
+                val cookie = QuarkUcCookieUtil.mergeCookieStrings(
+                    *spec.cookieDomains.map { cm.getCookie(it).orEmpty() }.toTypedArray()
                 )
-                if (LanzouBackend.isValidCookie(mergedCookie)) {
-                    deliverOnce(CloudCredentials(token = mergedCookie))
+                val ready = when (driveType) {
+                    CloudDriveType.LANZOU -> LanzouBackend.isValidCookie(cookie)
+                    CloudDriveType.TIANYI -> TianyiBackend.isValidCookie(cookie)
+                    else -> if (manual) QuarkUcCookieUtil.isValidCookie(cookie) else QuarkUcCookieUtil.hasFullSession(cookie)
                 }
-            }
-            CloudDriveType.TIANYI -> {
-                val cm = CookieManager.getInstance()
-                cm.flush()
-                val mergedCookie = QuarkUcCookieUtil.mergeCookieStrings(
-                    *cookieDomains.map { cm.getCookie(it).orEmpty() }.toTypedArray()
-                )
-                if (TianyiBackend.isValidCookie(mergedCookie)) {
-                    deliverOnce(CloudCredentials(token = mergedCookie))
-                }
-            }
-            else -> {
-                val cm = CookieManager.getInstance()
-                cm.flush()
-                val mergedCookie = QuarkUcCookieUtil.mergeCookieStrings(
-                    *cookieDomains.map { cm.getCookie(it).orEmpty() }.toTypedArray()
-                )
-                val ready = if (manual) {
-                    QuarkUcCookieUtil.isValidCookie(mergedCookie)
-                } else {
-                    QuarkUcCookieUtil.hasFullSession(mergedCookie)
-                }
-                if (ready) {
-                    deliverOnce(CloudCredentials(token = mergedCookie))
-                }
+                if (ready) deliverOnce(CloudCredentials(token = cookie))
             }
         }
     }
@@ -823,8 +548,8 @@ private fun CloudDriveWebLoginDialog(
     DisposableEffect(Unit) {
         val job = coroutineScope.launch {
             while (!delivered) {
-                delay(1500L)
-                tryExtract(manual = false)
+                delay(2500L)
+                tryExtract(manual = false, flushCookies = false)
             }
         }
         onDispose {
@@ -835,21 +560,14 @@ private fun CloudDriveWebLoginDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Scaffold(
             topBar = {
                 TopAppBar(
                     title = { Text(stringResource(R.string.storage_cloud_drive_web_login_title)) },
-                    navigationIcon = {
-                        TextButton(onClick = onDismiss) {
-                            Text(stringResource(android.R.string.cancel))
-                        }
-                    },
+                    navigationIcon = { TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) } },
                     actions = {
-                        TextButton(onClick = { tryExtract(manual = true) }) {
+                        TextButton(onClick = { tryExtract(manual = true, flushCookies = true) }) {
                             Text(stringResource(R.string.storage_cloud_drive_extract_session))
                         }
                     }
@@ -857,82 +575,64 @@ private fun CloudDriveWebLoginDialog(
             }
         ) { innerPadding ->
             AndroidView(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
+                modifier = Modifier.fillMaxSize().padding(innerPadding),
                 factory = {
                     WebView(context).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = true
-                        settings.builtInZoomControls = true
-                        settings.displayZoomControls = false
-                        settings.userAgentString = desktopUa
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            useWideViewPort = true
+                            loadWithOverviewMode = true
+                            builtInZoomControls = true
+                            displayZoomControls = false
+                            userAgentString = spec.desktopUa
+                        }
                         CookieManager.getInstance().setAcceptCookie(true)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         if (driveType == CloudDriveType.GUANGYA) {
                             addJavascriptInterface(
-                                CloudAuthJsBridge { access, refresh, did, sign ->
-                                    post {
-                                        deliverOnce(
-                                            CloudCredentials(
-                                                token = access,
-                                                refreshToken = refresh,
-                                                deviceId = did,
-                                                deviceSign = sign
-                                            )
-                                        )
-                                    }
+                                CloudAuthJsBridge({ isGuangYaHost(lastLoadedUrl.get()) }) { a, r, d, s ->
+                                    post { deliverOnce(CloudCredentials(a, r, d, s)) }
                                 },
                                 "__filesCloudBridge"
                             )
                         }
                         webViewClient = object : WebViewClient() {
-                            override fun shouldInterceptRequest(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): WebResourceResponse? {
+                            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                                 if (driveType == CloudDriveType.GUANGYA && request != null &&
-                                    request.isForMainFrame &&
-                                    request.method.equals("GET", ignoreCase = true)
+                                    request.isForMainFrame && request.method.equals("GET", ignoreCase = true)
                                 ) {
                                     val urlStr = request.url?.toString().orEmpty()
-                                    if (urlStr.startsWith("https://www.guangyapan.com") &&
-                                        !urlStr.contains("/static/")
-                                    ) {
-                                        interceptGuangYaMainDocument(urlStr, desktopUa)?.let {
-                                            return it
-                                        }
+                                    if (urlStr.startsWith("https://www.guangyapan.com") && !urlStr.contains("/static/")) {
+                                        interceptGuangYaMainDocument(urlStr, spec.desktopUa)?.let { return it }
                                     }
                                 }
                                 return super.shouldInterceptRequest(view, request)
                             }
 
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): Boolean {
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                 val scheme = request?.url?.scheme.orEmpty()
                                 return scheme != "http" && scheme != "https"
                             }
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 super.onPageStarted(view, url, favicon)
-                                if (driveType == CloudDriveType.GUANGYA) {
+                                if (!url.isNullOrBlank()) lastLoadedUrl.set(url)
+                                if (driveType == CloudDriveType.GUANGYA && isGuangYaHost(url)) {
                                     view?.evaluateJavascript(GUANGYA_HOOK_JS, null)
                                 }
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
-                                if (driveType == CloudDriveType.GUANGYA) {
+                                if (!url.isNullOrBlank()) lastLoadedUrl.set(url)
+                                if (driveType == CloudDriveType.GUANGYA && isGuangYaHost(url)) {
                                     view?.evaluateJavascript(GUANGYA_HOOK_JS, null)
                                 }
-                                tryExtract(manual = false)
+                                tryExtract(manual = false, flushCookies = true)
                             }
                         }
-                        loadUrl(loginUrl)
+                        loadUrl(spec.loginUrl)
                         webViewRef = this
                     }
                 }
@@ -945,77 +645,29 @@ private val VIEWPORT_META_REGEX = Regex(
     """<meta\b[^>]*name=["']viewport["'][^>]*>""",
     setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
 )
-
 private val HEAD_OPEN_REGEX = Regex("""<head\b[^>]*>""", RegexOption.IGNORE_CASE)
 
-private const val DESKTOP_SPOOF_SCRIPT = """
-(function() {
-  try {
-    Object.defineProperty(navigator, 'platform', { get: function() { return 'Win32'; }, configurable: true });
-    Object.defineProperty(navigator, 'maxTouchPoints', { get: function() { return 0; }, configurable: true });
-    Object.defineProperty(navigator, 'userAgentData', {
-      get: function() {
-        return {
-          brands: [
-            { brand: 'Chromium', version: '131' },
-            { brand: 'Google Chrome', version: '131' },
-            { brand: 'Not_A Brand', version: '24' }
-          ],
-          mobile: false,
-          platform: 'Windows',
-          getHighEntropyValues: function() {
-            return Promise.resolve({ platform: 'Windows', mobile: false });
-          }
-        };
-      },
-      configurable: true
-    });
-  } catch (e) {}
-})();
-"""
-
-private fun interceptGuangYaMainDocument(url: String, desktopUa: String): WebResourceResponse? =
-    runCatching {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 10_000
-            readTimeout = 10_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", desktopUa)
-            setRequestProperty("Sec-CH-UA-Mobile", "?0")
-            setRequestProperty("Sec-CH-UA-Platform", "\"Windows\"")
-            CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let {
-                setRequestProperty("Cookie", it)
-            }
+private fun interceptGuangYaMainDocument(url: String, desktopUa: String): WebResourceResponse? = runCatching {
+    val reqBuilder = Request.Builder()
+        .url(url)
+        .header("User-Agent", desktopUa)
+        .header("Sec-CH-UA-Mobile", "?0")
+        .header("Sec-CH-UA-Platform", "\"Windows\"")
+    CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let { reqBuilder.header("Cookie", it) }
+    val html = RemoteHttpClients.shared.newCall(reqBuilder.get().build()).execute().use { resp ->
+        if (!resp.isSuccessful || !resp.header("Content-Type").orEmpty().contains("text/html", ignoreCase = true)) return null
+        resp.body.string()
+    }
+    val pcViewport = """<meta name="viewport" content="width=1280, initial-scale=0.32, maximum-scale=3.0, user-scalable=yes">"""
+    var patched = if (VIEWPORT_META_REGEX.containsMatchIn(html)) VIEWPORT_META_REGEX.replace(html, pcViewport) else html
+    val injectedScript = "<script>$DESKTOP_SPOOF_SCRIPT\n$GUANGYA_HOOK_JS</script>"
+    val headMatch = HEAD_OPEN_REGEX.find(patched)
+    patched = if (headMatch != null) {
+        buildString(patched.length + injectedScript.length) {
+            append(patched, 0, headMatch.range.last + 1)
+            append(injectedScript)
+            append(patched, headMatch.range.last + 1, patched.length)
         }
-        val contentType = conn.contentType.orEmpty()
-        if (conn.responseCode !in 200..299 || !contentType.contains("text/html", ignoreCase = true)) {
-            conn.disconnect()
-            return null
-        }
-        val html = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        conn.disconnect()
-        val pcViewport =
-            """<meta name="viewport" content="width=1280, initial-scale=0.32, maximum-scale=3.0, user-scalable=yes">"""
-        var patched = if (VIEWPORT_META_REGEX.containsMatchIn(html)) {
-            VIEWPORT_META_REGEX.replace(html, pcViewport)
-        } else {
-            html
-        }
-        val injectedScript = "<script>$DESKTOP_SPOOF_SCRIPT\n$GUANGYA_HOOK_JS</script>"
-        val headMatch = HEAD_OPEN_REGEX.find(patched)
-        patched = if (headMatch != null) {
-            buildString(patched.length + injectedScript.length) {
-                append(patched, 0, headMatch.range.last + 1)
-                append(injectedScript)
-                append(patched, headMatch.range.last + 1, patched.length)
-            }
-        } else {
-            "$injectedScript$patched"
-        }
-        WebResourceResponse(
-            "text/html",
-            "UTF-8",
-            ByteArrayInputStream(patched.toByteArray(Charsets.UTF_8))
-        )
-    }.getOrNull()
+    } else "$injectedScript$patched"
+    WebResourceResponse("text/html", "UTF-8", ByteArrayInputStream(patched.toByteArray(Charsets.UTF_8)))
+}.getOrNull()

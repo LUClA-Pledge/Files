@@ -5,6 +5,7 @@
 
 package me.zhanghai.android.files.storage
 
+import me.zhanghai.android.files.provider.clouddrive.CloudDriveClient
 import me.zhanghai.android.files.settings.Settings
 import me.zhanghai.android.files.util.removeFirst
 
@@ -35,6 +36,10 @@ object Storages {
         val hiddenIds = Settings.SIDEBAR_HIDDEN_STORAGE_IDS.value
         if (storageId in hiddenIds) {
             Settings.SIDEBAR_HIDDEN_STORAGE_IDS.putValue(hiddenIds - storageId)
+        }
+        if (storage is CloudDriveStorage) {
+            CloudDriveStorageAuthenticator.removeCredentials(storage.authority)
+            CloudDriveClient.invalidateCache(storage.authority)
         }
     }
 }

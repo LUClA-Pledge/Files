@@ -1,14 +1,9 @@
-/*
- * Copyright (c) 2026 Hai Zhang <dreaming.in.code.zh@gmail.com>
- * All Rights Reserved.
- */
-
 package me.zhanghai.android.files.provider.clouddrive
 
+import me.zhanghai.android.files.provider.common.RemoteHttpClients
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -116,11 +111,7 @@ internal class QuarkUcBackend(
         val label: String
     )
 
-    private val http1Client: OkHttpClient by lazy {
-        httpClient.newBuilder()
-            .protocols(listOf(Protocol.HTTP_1_1))
-            .build()
-    }
+    private val http1Client: OkHttpClient get() = RemoteHttpClients.http1
 
     private val config: Config = when (driveType) {
         CloudDriveType.QUARK -> Config(

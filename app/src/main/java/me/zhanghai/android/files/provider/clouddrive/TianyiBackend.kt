@@ -1,14 +1,9 @@
-/*
- * Copyright (c) 2026 Hai Zhang <dreaming.in.code.zh@gmail.com>
- * All Rights Reserved.
- */
-
 package me.zhanghai.android.files.provider.clouddrive
 
+import me.zhanghai.android.files.provider.common.BoundedTtlCache
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -25,7 +20,6 @@ import java.time.Instant
 import java.util.Base64
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -40,14 +34,8 @@ internal class TianyiBackend(
         data class Family(val familyId: String, val nodeId: String) : SpaceRef()
     }
 
-    private val http1Client: OkHttpClient by lazy {
-        httpClient.newBuilder()
-            .protocols(listOf(Protocol.HTTP_1_1))
-            .build()
-    }
-
-    private val sessionKeyCache = ConcurrentHashMap<String, String>()
-    private val accessTokenCache = ConcurrentHashMap<String, String>()
+    private val sessionKeyCache = BoundedTtlCache<String, String>(30L * 60_000L, maxEntries = 64)
+    private val accessTokenCache = BoundedTtlCache<String, String>(30L * 60_000L, maxEntries = 64)
 
     private data class CachedRsaKey(
         val pubKey: String,
@@ -481,11 +469,16 @@ internal class TianyiBackend(
         len: Long,
         onProgress: ((Long) -> Unit)?
     ) {
-        val backoffMs = longArrayOf(500L, 1500L)
-        val attemptTracker = CloudDriveUploadHelpers.newPartProgressTracker(onProgress)
-        var lastError: IOException? = null
-        for (attempt in 0..2) {
-            val putReq = Request.Builder()
+        CloudDriveUploadHelpers.putPartWithRetry(
+            label = "Tianyi",
+            partNum = partNum,
+            localFile = localFile,
+            start = start,
+            length = len,
+            contentType = null,
+            onProgress = onProgress
+        ) { body ->
+            Request.Builder()
                 .url(reqUrl)
                 .apply {
                     for (line in decodedHeaders.split('&')) {
@@ -495,30 +488,9 @@ internal class TianyiBackend(
                         }
                     }
                 }
-                .put(CloudDriveUploadHelpers.fileSliceRequestBody(localFile, start, len, null, attemptTracker()))
+                .put(body)
                 .build()
-            try {
-                http1Client.newCall(putReq).execute().use { resp ->
-                    if (resp.isSuccessful) return
-                    val err = IOException("Tianyi upload part $partNum failed (${resp.code})")
-                    if (resp.code in 400..499 && resp.code != 408 && resp.code != 429) {
-                        throw err
-                    }
-                    lastError = err
-                }
-            } catch (e: IOException) {
-                lastError = e
-            }
-            if (attempt < backoffMs.size) {
-                try {
-                    Thread.sleep(backoffMs[attempt])
-                } catch (ie: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    throw IOException("Tianyi upload interrupted", ie)
-                }
-            }
         }
-        throw lastError ?: IOException("Tianyi upload part $partNum failed")
     }
 
     private fun waitBatchTask(credentials: CloudCredentials, type: String, taskId: String) {
@@ -553,7 +525,7 @@ internal class TianyiBackend(
     private fun fetchSessionKey(credentials: CloudCredentials, forceRefresh: Boolean = false): String {
         val cacheKey = normalizeCookie(credentials.token)
         if (!forceRefresh) {
-            sessionKeyCache[cacheKey]?.let { return it }
+            sessionKeyCache.get(cacheKey)?.let { return it }
         }
         val ts = System.currentTimeMillis()
         val briefUrls = listOf(
@@ -564,7 +536,7 @@ internal class TianyiBackend(
             val json = runCatching { getJson(url, credentials) }.getOrNull() ?: continue
             val sk = json.optString("sessionKey")
             if (sk.isNotBlank()) {
-                sessionKeyCache[cacheKey] = sk
+                sessionKeyCache.put(cacheKey, sk)
                 return sk
             }
         }
@@ -574,14 +546,14 @@ internal class TianyiBackend(
     private fun fetchAccessToken(credentials: CloudCredentials, forceRefresh: Boolean = false): String {
         val cacheKey = normalizeCookie(credentials.token)
         if (!forceRefresh) {
-            accessTokenCache[cacheKey]?.let { return it }
+            accessTokenCache.get(cacheKey)?.let { return it }
         }
         val json = getOpenWebJson(ACCESS_TOKEN_URL, credentials)
         val token = json.optString("accessToken")
         if (token.isBlank()) {
             throw IOException(json.optString("errorMsg").ifBlank { "Tianyi accessToken missing" })
         }
-        accessTokenCache[cacheKey] = token
+        accessTokenCache.put(cacheKey, token)
         return token
     }
 

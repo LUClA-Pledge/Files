@@ -1,13 +1,9 @@
-/*
- * Copyright (c) 2026 Hai Zhang <dreaming.in.code.zh@gmail.com>
- * All Rights Reserved.
- */
-
 package me.zhanghai.android.files.provider.clouddrive
 
+import me.zhanghai.android.files.provider.common.BoundedTtlCache
+import me.zhanghai.android.files.provider.common.RemoteHttpClients
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.bouncycastle.asn1.sec.SECNamedCurves
@@ -27,7 +23,6 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 
 internal class AliyunDriveBackend(
     private val httpClient: OkHttpClient,
@@ -46,13 +41,9 @@ internal class AliyunDriveBackend(
         val signatureHex: String
     )
 
-    private val driveIdsCache = ConcurrentHashMap<String, DriveIds>()
-    private val sessionCache = ConcurrentHashMap<String, SessionCrypto>()
-    private val http1Client: OkHttpClient by lazy {
-        httpClient.newBuilder()
-            .protocols(listOf(Protocol.HTTP_1_1))
-            .build()
-    }
+    private val driveIdsCache = BoundedTtlCache<String, DriveIds>(30L * 60_000L, maxEntries = 64)
+    private val sessionCache = BoundedTtlCache<String, SessionCrypto>(30L * 60_000L, maxEntries = 64)
+    private val http1Client: OkHttpClient get() = RemoteHttpClients.http1
 
     override fun verifyAccount(credentials: CloudCredentials): Pair<CloudAccountInfo, CloudCredentials> {
         var active = normalizeCredentials(credentials)
@@ -85,7 +76,7 @@ internal class AliyunDriveBackend(
             it.isNotBlank() && it != backupId
         }
         if (backupId.isNotBlank()) {
-            driveIdsCache[userId] = DriveIds(backupId, resourceId)
+            driveIdsCache.put(userId, DriveIds(backupId, resourceId))
         }
         return CloudAccountInfo(name, userId) to active
     }
@@ -277,10 +268,13 @@ internal class AliyunDriveBackend(
         val size = json.optLong("size", node.size).takeIf { it > 0L } ?: node.size
         return CloudDownloadSpec(
             url = url,
-            headers = mapOf(
-                "Referer" to WEB_REFERER
-            ),
-            size = size
+            headers = mapOf("Referer" to WEB_REFERER),
+            size = size,
+            fallbackHeaders = listOf(
+                mapOf("Referer" to "https://www.aliyundrive.com/"),
+                mapOf("Referer" to "https://alipan.com/"),
+                emptyMap()
+            )
         )
     }
 
@@ -418,37 +412,21 @@ internal class AliyunDriveBackend(
         len: Long,
         onProgress: ((Long) -> Unit)?
     ) {
-        val backoffMs = longArrayOf(500L, 1500L)
-        val attemptTracker = CloudDriveUploadHelpers.newPartProgressTracker(onProgress)
-        var lastError: IOException? = null
-        for (attempt in 0..2) {
-            val req = Request.Builder()
+        CloudDriveUploadHelpers.putPartWithRetry(
+            label = "Aliyun",
+            partNum = partNum,
+            localFile = localFile,
+            start = start,
+            length = len,
+            contentType = null,
+            onProgress = onProgress
+        ) { body ->
+            Request.Builder()
                 .url(uploadUrl)
                 .header("User-Agent", WEB_UA)
-                .put(CloudDriveUploadHelpers.fileSliceRequestBody(localFile, start, len, null, attemptTracker()))
+                .put(body)
                 .build()
-            try {
-                http1Client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) return
-                    val err = IOException("Aliyun upload part $partNum failed (${resp.code})")
-                    if (resp.code in 400..499 && resp.code != 408 && resp.code != 429) {
-                        throw err
-                    }
-                    lastError = err
-                }
-            } catch (e: IOException) {
-                lastError = e
-            }
-            if (attempt < backoffMs.size) {
-                try {
-                    Thread.sleep(backoffMs[attempt])
-                } catch (ie: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    throw IOException("Aliyun upload interrupted", ie)
-                }
-            }
         }
-        throw lastError ?: IOException("Aliyun upload part $partNum failed")
     }
 
     private fun getOrFetchDriveIds(
@@ -465,7 +443,7 @@ internal class AliyunDriveBackend(
         }
         val drives = DriveIds(backupId, resourceId)
         if (userId.isNotBlank()) {
-            driveIdsCache[userId] = drives
+            driveIdsCache.put(userId, drives)
         }
         return drives
     }
@@ -532,7 +510,7 @@ internal class AliyunDriveBackend(
             ) {
                 sessionCache.remove(active.deviceId)
                 createDeviceSession(active)?.let { newSession ->
-                    sessionCache[active.deviceId] = newSession
+                    sessionCache.put(active.deviceId, newSession)
                     continue
                 }
             }
@@ -576,9 +554,9 @@ internal class AliyunDriveBackend(
         credentials: CloudCredentials
     ): SessionCrypto? {
         val did = credentials.deviceId.ifBlank { return null }
-        sessionCache[did]?.let { return it }
+        sessionCache.get(did)?.let { return it }
         val created = createDeviceSession(credentials) ?: return null
-        sessionCache[did] = created
+        sessionCache.put(did, created)
         return created
     }
 

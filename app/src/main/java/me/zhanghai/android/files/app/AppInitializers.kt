@@ -34,6 +34,7 @@ import me.zhanghai.android.files.provider.smb.client.Client as SmbClient
 import me.zhanghai.android.files.provider.webdav.client.Client as WebDavClient
 
 val appInitializers = listOf(
+    ::installCrashReporter,
     ::disableHiddenApiChecks,
     ::initializeWebViewDebugging,
     ::initializeCoil,
@@ -42,6 +43,10 @@ val appInitializers = listOf(
     ::initializeStateObjects,
     ::createNotificationChannels
 )
+
+private fun installCrashReporter() {
+    CrashReporter.install(application)
+}
 
 private fun disableHiddenApiChecks() {
     HiddenApi.disableHiddenApiChecks()
@@ -72,6 +77,7 @@ private fun initializeFileSystemProviders() {
     S3Client.authenticator = S3ServerAuthenticator
     GoogleDriveClient.authenticator = GoogleDriveStorageAuthenticator
     CloudDriveClient.authenticator = CloudDriveStorageAuthenticator
+    applicationScope.launch(Dispatchers.IO) { CloudDriveClient.cleanupOrphanUploadTemps() }
 }
 
 private fun initializeStateObjects() {

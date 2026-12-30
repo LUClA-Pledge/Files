@@ -1,63 +1,65 @@
-/*
- * Copyright (c) 2026 Hai Zhang <dreaming.in.code.zh@gmail.com>
- * All Rights Reserved.
- */
-
 package me.zhanghai.android.files.provider.clouddrive
 
+import android.util.Log
 import java8.nio.channels.SeekableByteChannel
 import java8.nio.file.FileSystemException
 import java8.nio.file.NoSuchFileException
 import me.zhanghai.android.files.app.application
 import me.zhanghai.android.files.provider.common.AbortableOutputStream
+import me.zhanghai.android.files.provider.common.BoundedTtlCache
 import me.zhanghai.android.files.provider.common.DeferredProgressOutputStream
-import okhttp3.OkHttpClient
+import me.zhanghai.android.files.provider.common.RangeReadOnlyByteChannel
+import me.zhanghai.android.files.provider.common.RangeStreamResponse
+import me.zhanghai.android.files.provider.common.RemoteHttpClients
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.nio.ByteBuffer
 import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 
 internal object CloudDriveClient {
+    private const val TAG = "CloudDriveClient"
     private const val NODE_CACHE_TTL_MILLIS = 20_000L
     private const val DOWNLOAD_SPEC_TTL_MILLIS = 120_000L
+    private const val UPLOAD_TEMP_DIR = "clouddrive_upload"
 
     @Volatile
     var authenticator: CloudDriveAuthenticator? = null
 
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(120, TimeUnit.SECONDS)
-        .build()
+    private val httpClient get() = RemoteHttpClients.shared
 
-    private val quarkBackend = QuarkUcBackend(CloudDriveType.QUARK, httpClient) { auth, creds, newCookie ->
-        authenticator?.updateCredentials(auth, creds.copy(token = newCookie))
+    private val quarkBackend by lazy {
+        QuarkUcBackend(CloudDriveType.QUARK, httpClient) { auth, creds, newCookie ->
+            authenticator?.updateCredentials(auth, creds.copy(token = newCookie))
+        }
     }
 
-    private val ucBackend = QuarkUcBackend(CloudDriveType.UC, httpClient) { auth, creds, newCookie ->
-        authenticator?.updateCredentials(auth, creds.copy(token = newCookie))
+    private val ucBackend by lazy {
+        QuarkUcBackend(CloudDriveType.UC, httpClient) { auth, creds, newCookie ->
+            authenticator?.updateCredentials(auth, creds.copy(token = newCookie))
+        }
     }
 
-    private val pan123Backend = Pan123Backend(httpClient)
+    private val pan123Backend by lazy { Pan123Backend(httpClient) }
 
-    private val guangYaBackend = GuangYaBackend(httpClient) { auth, newCreds ->
-        authenticator?.updateCredentials(auth, newCreds)
+    private val guangYaBackend by lazy {
+        GuangYaBackend(httpClient) { auth, newCreds ->
+            authenticator?.updateCredentials(auth, newCreds)
+        }
     }
 
-    private val aliyunBackend = AliyunDriveBackend(httpClient) { auth, newCreds ->
-        authenticator?.updateCredentials(auth, newCreds)
+    private val aliyunBackend by lazy {
+        AliyunDriveBackend(httpClient) { auth, newCreds ->
+            authenticator?.updateCredentials(auth, newCreds)
+        }
     }
 
-    private val lanzouBackend = LanzouBackend(httpClient)
+    private val lanzouBackend by lazy { LanzouBackend(httpClient) }
 
-    private val tianyiBackend = TianyiBackend(httpClient)
+    private val tianyiBackend by lazy { TianyiBackend(httpClient) }
 
     private fun backendFor(driveType: CloudDriveType): CloudDriveBackend = when (driveType) {
         CloudDriveType.QUARK -> quarkBackend
@@ -69,14 +71,12 @@ internal object CloudDriveClient {
         CloudDriveType.TIANYI -> tianyiBackend
     }
 
-    private data class CachedNode(val node: CloudNode, val cachedAt: Long)
-    private data class CachedDownloadSpec(val spec: CloudDownloadSpec, val cachedAt: Long)
-
-    private val nodeCache = ConcurrentHashMap<String, CachedNode>()
-    private val downloadSpecCache = ConcurrentHashMap<String, CachedDownloadSpec>()
+    private val nodeCache = BoundedTtlCache<String, CloudNode>(NODE_CACHE_TTL_MILLIS)
+    private val downloadSpecCache =
+        BoundedTtlCache<String, CloudDownloadSpec>(DOWNLOAD_SPEC_TTL_MILLIS, maxEntries = 512)
 
     private fun cacheKey(authority: CloudDriveAuthority, normalizedPath: String): String =
-        "${authority}|$normalizedPath"
+        "$authority|$normalizedPath"
 
     private fun normalizePath(path: String): String {
         val trimmed = path.trim('/')
@@ -84,24 +84,29 @@ internal object CloudDriveClient {
     }
 
     private fun putCache(authority: CloudDriveAuthority, path: String, node: CloudNode) {
-        nodeCache[cacheKey(authority, normalizePath(path))] =
-            CachedNode(node, System.currentTimeMillis())
+        nodeCache.put(cacheKey(authority, normalizePath(path)), node)
     }
 
-    private fun getCached(authority: CloudDriveAuthority, path: String): CloudNode? {
-        val key = cacheKey(authority, normalizePath(path))
-        val entry = nodeCache[key] ?: return null
-        if (System.currentTimeMillis() - entry.cachedAt > NODE_CACHE_TTL_MILLIS) {
-            nodeCache.remove(key)
-            return null
-        }
-        return entry.node
-    }
+    private fun getCached(authority: CloudDriveAuthority, path: String): CloudNode? =
+        nodeCache.get(cacheKey(authority, normalizePath(path)))
 
     fun invalidateCache(authority: CloudDriveAuthority) {
         val prefix = "$authority|"
-        nodeCache.keys.removeIf { it.startsWith(prefix) }
-        downloadSpecCache.keys.removeIf { it.startsWith(prefix) }
+        nodeCache.removeIfKey { it.startsWith(prefix) }
+        downloadSpecCache.removeIfKey { it.startsWith(prefix) }
+    }
+
+    /** Removes leftover staging files from interrupted/crashed uploads on app startup. */
+    fun cleanupOrphanUploadTemps() {
+        runCatching {
+            val dir = File(application.cacheDir, UPLOAD_TEMP_DIR)
+            if (!dir.isDirectory) return
+            dir.listFiles()?.forEach { file ->
+                if (file.isFile && file.name.endsWith(".tmp")) {
+                    file.delete()
+                }
+            }
+        }
     }
 
     private fun requireCredentials(authority: CloudDriveAuthority): CloudCredentials =
@@ -214,6 +219,46 @@ internal object CloudDriveClient {
         invalidateCache(authority)
     }
 
+    /**
+     * Safely replaces an existing target node by staging a temporary rename before executing
+     * [action]. If [action] fails, the original node is restored so user data is never lost.
+     */
+    private fun <T> executeWithSafeReplace(
+        authority: CloudDriveAuthority,
+        existingNode: CloudNode?,
+        action: (CloudDriveBackend, CloudCredentials) -> T
+    ): T {
+        val creds = requireCredentials(authority)
+        val backend = backendFor(authority.driveType)
+        var stagedBackupNode: CloudNode? = null
+        if (existingNode != null) {
+            val backupName = "vfiles_bak_${UUID.randomUUID().toString().take(8)}_${existingNode.name}"
+            val renamed = runCatching {
+                backend.rename(authority, creds, existingNode, backupName)
+                existingNode.copy(name = backupName)
+            }.getOrNull()
+            stagedBackupNode = renamed
+        }
+        try {
+            val result = action(backend, creds)
+            if (stagedBackupNode != null) {
+                runCatching { backend.delete(authority, creds, stagedBackupNode) }
+                    .onFailure { Log.w(TAG, "Failed to remove backup node ${stagedBackupNode.name}", it) }
+            } else if (existingNode != null) {
+                // Backend did not allow staging rename; only delete old node after new write succeeded.
+                runCatching { backend.delete(authority, creds, existingNode) }
+                    .onFailure { Log.w(TAG, "Failed to remove replaced node ${existingNode.name}", it) }
+            }
+            return result
+        } catch (e: Exception) {
+            if (stagedBackupNode != null && existingNode != null) {
+                runCatching { backend.rename(authority, creds, stagedBackupNode, existingNode.name) }
+                    .onFailure { Log.w(TAG, "Failed to restore backup node ${existingNode.name}", it) }
+            }
+            throw e
+        }
+    }
+
     @Throws(IOException::class)
     fun moveSameAccount(authority: CloudDriveAuthority, sourcePath: String, targetPath: String) {
         val srcNorm = normalizePath(sourcePath)
@@ -222,22 +267,17 @@ internal object CloudDriveClient {
         val targetParentPath = targetNorm.substringBeforeLast('/', "").ifEmpty { "/" }
         val targetName = targetNorm.substringAfterLast('/')
         val targetParent = resolveNode(authority, targetParentPath)
+        val existing = runCatching { resolveNode(authority, targetNorm) }.getOrNull()
+            ?.takeIf { it.id != srcNode.id }
 
-        // Delete existing target if replacing
-        runCatching { resolveNode(authority, targetNorm) }.getOrNull()?.let { existing ->
-            if (existing.id != srcNode.id) {
-                delete(authority, targetNorm)
+        executeWithSafeReplace(authority, existing) { backend, creds ->
+            val sameParent = (srcNode.parentId ?: authority.driveType.rootId) == targetParent.id
+            if (!sameParent) {
+                backend.move(authority, creds, srcNode, targetParent.id)
             }
-        }
-
-        val creds = requireCredentials(authority)
-        val backend = backendFor(authority.driveType)
-        val sameParent = (srcNode.parentId ?: authority.driveType.rootId) == targetParent.id
-        if (!sameParent) {
-            backend.move(authority, creds, srcNode, targetParent.id)
-        }
-        if (srcNode.name != targetName) {
-            backend.rename(authority, creds, srcNode, targetName)
+            if (srcNode.name != targetName) {
+                backend.rename(authority, creds, srcNode, targetName)
+            }
         }
         invalidateCache(authority)
     }
@@ -247,7 +287,14 @@ internal object CloudDriveClient {
         authority: CloudDriveAuthority,
         path: String,
         rangeHeader: String? = null
-    ): InputStream {
+    ): InputStream = openRangeStream(authority, path, rangeHeader).stream
+
+    @Throws(IOException::class)
+    private fun openRangeStream(
+        authority: CloudDriveAuthority,
+        path: String,
+        rangeHeader: String?
+    ): RangeStreamResponse {
         val norm = normalizePath(path)
         val node = resolveNode(authority, norm)
         if (node.isDirectory) {
@@ -256,7 +303,10 @@ internal object CloudDriveClient {
         val specKey = cacheKey(authority, norm)
         for (attempt in 0..1) {
             val spec = getOrFetchDownloadSpec(authority, specKey, node, forceRefresh = attempt > 0)
-            val headerCandidates = buildDownloadHeaderCandidates(spec.headers)
+            val headerCandidates = buildList(1 + spec.fallbackHeaders.size) {
+                add(spec.headers)
+                addAll(spec.fallbackHeaders)
+            }
             var lastCode = 0
             var lastErrBody = ""
             for (headers in headerCandidates) {
@@ -275,7 +325,7 @@ internal object CloudDriveClient {
                 val resp = httpClient.newCall(req).execute()
                 if (resp.isSuccessful) {
                     val body = resp.body
-                    return object : InputStream() {
+                    val stream = object : InputStream() {
                         private val delegate = body.byteStream()
                         override fun read(): Int = delegate.read()
                         override fun read(b: ByteArray, off: Int, len: Int): Int = delegate.read(b, off, len)
@@ -284,6 +334,7 @@ internal object CloudDriveClient {
                             resp.close()
                         }
                     }
+                    return RangeStreamResponse(stream, isPartialContent = resp.code == 206)
                 }
                 lastCode = resp.code
                 lastErrBody = resp.body.string()
@@ -301,36 +352,13 @@ internal object CloudDriveClient {
         throw IOException("Failed to open stream for $norm")
     }
 
-    private fun buildDownloadHeaderCandidates(baseHeaders: Map<String, String>): List<Map<String, String>> {
-        val candidates = ArrayList<Map<String, String>>(4)
-        candidates += baseHeaders
-        val currentReferer = baseHeaders.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
-        if (currentReferer != null) {
-            val fallbacks = listOf(
-                "https://www.aliyundrive.com/",
-                "https://www.alipan.com/",
-                "https://alipan.com/"
-            )
-            for (ref in fallbacks) {
-                if (!ref.equals(currentReferer, ignoreCase = true)) {
-                    candidates += LinkedHashMap(baseHeaders).apply {
-                        keys.removeAll { it.equals("Referer", ignoreCase = true) }
-                        put("Referer", ref)
-                    }
-                }
-            }
-            candidates += LinkedHashMap(baseHeaders).apply {
-                keys.removeAll { it.equals("Referer", ignoreCase = true) }
-            }
-        }
-        return candidates
-    }
-
     @Throws(IOException::class)
     fun openReadOnlyByteChannel(authority: CloudDriveAuthority, path: String): SeekableByteChannel {
         val node = resolveNode(authority, path)
         if (node.isDirectory) throw FileSystemException(path, null, "Is a directory")
-        return CloudReadOnlyByteChannel(authority, path, node.size)
+        return RangeReadOnlyByteChannel(node.size) { range ->
+            openRangeStream(authority, path, range)
+        }
     }
 
     @Throws(IOException::class)
@@ -342,12 +370,12 @@ internal object CloudDriveClient {
 
         val parentNode = resolveNode(authority, parentPath)
         val existingNode = runCatching { resolveNode(authority, norm) }.getOrNull()
-        val uploadDir = File(application.cacheDir, "clouddrive_upload").apply { mkdirs() }
+        val uploadDir = File(application.cacheDir, UPLOAD_TEMP_DIR).apply { mkdirs() }
         val tempFile = File(uploadDir, "${UUID.randomUUID()}.tmp")
         return CloudStagingUploadOutputStream(
             authority = authority,
             parentId = parentNode.id,
-            existingTargetPath = existingNode?.let { norm },
+            existingNode = existingNode,
             fileName = fileName,
             tempFile = tempFile
         )
@@ -360,21 +388,18 @@ internal object CloudDriveClient {
         forceRefresh: Boolean
     ): CloudDownloadSpec {
         if (!forceRefresh) {
-            val cached = downloadSpecCache[specKey]
-            if (cached != null && System.currentTimeMillis() - cached.cachedAt < DOWNLOAD_SPEC_TTL_MILLIS) {
-                return cached.spec
-            }
+            downloadSpecCache.get(specKey)?.let { return it }
         }
         val creds = requireCredentials(authority)
         val spec = backendFor(authority.driveType).getDownloadSpec(authority, creds, node)
-        downloadSpecCache[specKey] = CachedDownloadSpec(spec, System.currentTimeMillis())
+        downloadSpecCache.put(specKey, spec)
         return spec
     }
 
     private class CloudStagingUploadOutputStream(
         private val authority: CloudDriveAuthority,
         private val parentId: String,
-        private val existingTargetPath: String?,
+        private val existingNode: CloudNode?,
         private val fileName: String,
         private val tempFile: File
     ) : OutputStream(), AbortableOutputStream, DeferredProgressOutputStream {
@@ -412,10 +437,6 @@ internal object CloudDriveClient {
             try {
                 fileOut.close()
                 if (aborted) return
-                existingTargetPath?.let { targetPath ->
-                    runCatching { delete(authority, targetPath) }
-                }
-                val creds = requireCredentials(authority)
                 val mimeType = CloudDriveUploadHelpers.guessMimeType(fileName)
                 val listener = progressListener
                 var totalReported = 0L
@@ -435,15 +456,17 @@ internal object CloudDriveClient {
                         }
                     }
                 }
-                backendFor(authority.driveType).uploadFile(
-                    authority = authority,
-                    credentials = creds,
-                    parentId = parentId,
-                    fileName = fileName,
-                    localFile = tempFile,
-                    mimeType = mimeType,
-                    onProgress = uploadProgress
-                )
+                executeWithSafeReplace(authority, existingNode) { backend, creds ->
+                    backend.uploadFile(
+                        authority = authority,
+                        credentials = creds,
+                        parentId = parentId,
+                        fileName = fileName,
+                        localFile = tempFile,
+                        mimeType = mimeType,
+                        onProgress = uploadProgress
+                    )
+                }
                 if (listener != null) {
                     if (pending > 0L) {
                         listener(pending)
@@ -457,64 +480,6 @@ internal object CloudDriveClient {
             } finally {
                 tempFile.delete()
             }
-        }
-    }
-
-    private class CloudReadOnlyByteChannel(
-        private val authority: CloudDriveAuthority,
-        private val path: String,
-        private val totalSize: Long
-    ) : SeekableByteChannel {
-        private var pos = 0L
-        private var open = true
-        private var cacheStart = -1L
-        private var cacheBytes = ByteArray(0)
-
-        override fun isOpen(): Boolean = open
-
-        override fun close() {
-            open = false
-            cacheBytes = ByteArray(0)
-        }
-
-        override fun read(dst: ByteBuffer): Int {
-            if (!open) throw IOException("Channel closed")
-            if (pos >= totalSize) return -1
-            val want = minOf(dst.remaining().toLong(), totalSize - pos).toInt()
-            if (want <= 0) return 0
-
-            val cacheEnd = cacheStart + cacheBytes.size
-            if (cacheStart < 0L || pos < cacheStart || pos >= cacheEnd) {
-                val fetchSize = minOf(maxOf(want.toLong(), READ_AHEAD_SIZE), totalSize - pos)
-                val end = pos + fetchSize - 1L
-                val fetched = openInputStream(authority, path, "bytes=$pos-$end").use { it.readBytes() }
-                if (fetched.isEmpty()) return -1
-                cacheStart = pos
-                cacheBytes = fetched
-            }
-
-            val offsetInCache = (pos - cacheStart).toInt()
-            val available = cacheBytes.size - offsetInCache
-            val toCopy = minOf(want, available)
-            if (toCopy <= 0) return -1
-            dst.put(cacheBytes, offsetInCache, toCopy)
-            pos += toCopy
-            return toCopy
-        }
-
-        override fun write(src: ByteBuffer): Int = throw UnsupportedOperationException()
-        override fun position(): Long = pos
-        override fun position(newPosition: Long): SeekableByteChannel {
-            require(newPosition >= 0L)
-            pos = newPosition
-            return this
-        }
-
-        override fun size(): Long = totalSize
-        override fun truncate(size: Long): SeekableByteChannel = throw UnsupportedOperationException()
-
-        private companion object {
-            const val READ_AHEAD_SIZE = 512L * 1024L
         }
     }
 }

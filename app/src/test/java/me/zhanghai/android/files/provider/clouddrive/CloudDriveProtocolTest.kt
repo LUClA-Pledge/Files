@@ -1,21 +1,22 @@
-/*
- * Copyright (c) 2026 Hai Zhang <dreaming.in.code.zh@gmail.com>
- * All Rights Reserved.
- */
-
 package me.zhanghai.android.files.provider.clouddrive
 
+import me.zhanghai.android.files.provider.common.BoundedTtlCache
+import me.zhanghai.android.files.provider.common.RangeReadOnlyByteChannel
+import me.zhanghai.android.files.provider.common.RangeStreamResponse
 import okhttp3.OkHttpClient
 import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.math.BigInteger
 import java.net.URI
+import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.time.Instant
@@ -263,5 +264,40 @@ class CloudDriveProtocolTest {
         assertEquals(Instant.parse("2026-12-30T08:40:00Z"), Pan123Backend.parseTime("2026-12-30T16:40:00+08:00"))
         assertEquals(Instant.parse("2026-12-30T08:40:00Z"), Pan123Backend.parseTime("2026-12-30T08:40:00Z"))
         assertEquals(Instant.EPOCH, Pan123Backend.parseTime(""))
+    }
+
+    @Test
+    fun boundedTtlCacheEvictsAndRemovesByPrefix() {
+        val cache = BoundedTtlCache<String, Int>(ttlMillis = 60_000L, maxEntries = 2)
+        cache.put("a|/1", 1)
+        cache.put("a|/2", 2)
+        assertEquals(1, cache.get("a|/1")) // touch a|/1 so a|/2 becomes LRU
+        cache.put("b|/3", 3)
+        assertNull(cache.get("a|/2"))
+        assertEquals(1, cache.get("a|/1"))
+        assertEquals(3, cache.get("b|/3"))
+
+        cache.removeIfKey { it.startsWith("a|") }
+        assertNull(cache.get("a|/1"))
+        assertEquals(3, cache.get("b|/3"))
+    }
+
+    @Test
+    fun rangeReadOnlyByteChannelCapsFull200Responses() {
+        val fullPayload = ByteArray(2 * 1024 * 1024) { (it % 251).toByte() }
+        val channel = RangeReadOnlyByteChannel(fullPayload.size.toLong()) { _ ->
+            // Simulate an upstream CDN ignoring Range and returning HTTP 200 full content.
+            RangeStreamResponse(ByteArrayInputStream(fullPayload), isPartialContent = false)
+        }
+        channel.use { ch ->
+            ch.position(1024L)
+            val dst = ByteBuffer.allocate(4096)
+            val read = ch.read(dst)
+            assertEquals(4096, read)
+            assertArrayEquals(
+                fullPayload.copyOfRange(1024, 1024 + 4096),
+                dst.array()
+            )
+        }
     }
 }

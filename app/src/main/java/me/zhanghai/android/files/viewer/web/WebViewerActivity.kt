@@ -1,8 +1,3 @@
-/*
- * Copyright (c) 2026 Hai Zhang <dreaming.in.code.zh@gmail.com>
- * All Rights Reserved.
- */
-
 package me.zhanghai.android.files.viewer.web
 
 import android.annotation.SuppressLint
@@ -75,6 +70,7 @@ import me.zhanghai.android.files.ui.queryDisplayName
 import me.zhanghai.android.files.util.createIntent
 import me.zhanghai.android.files.util.extraPath
 import me.zhanghai.android.files.util.startActivitySafe
+import me.zhanghai.android.files.viewer.common.DocumentParseSupport
 import me.zhanghai.android.files.viewer.common.ReadingProgressStore
 import me.zhanghai.android.files.viewer.common.ReadingSystemBarsEffect
 import me.zhanghai.android.files.viewer.common.ViewerInput
@@ -172,6 +168,7 @@ private fun WebViewerScreen(path: Path?, uri: Uri?, mimeType: String) {
     }
     var loadProgress by remember { mutableIntStateOf(100) }
     var htmlContent by remember(path, uri, isDark) { mutableStateOf<String?>(null) }
+    var contentVersion by remember { mutableIntStateOf(0) }
     var errorMessage by remember(path, uri) { mutableStateOf<String?>(null) }
 
     val hideSystemBars = if (isReadingDoc) {
@@ -230,6 +227,7 @@ private fun WebViewerScreen(path: Path?, uri: Uri?, mimeType: String) {
                     }
                 }
             }
+            contentVersion++
         } catch (t: Throwable) {
             t.printStackTrace()
             errorMessage = t.message ?: t.toString()
@@ -424,7 +422,7 @@ private fun WebViewerScreen(path: Path?, uri: Uri?, mimeType: String) {
                             if (isReadingDoc && mode != WebDocMode.MHTML) {
                                 webView.settings.textZoom = textZoomPercent
                             }
-                            val tagKey = "$rendered|$effectiveJs|$effectiveNetwork"
+                            val tagKey = Triple(contentVersion, effectiveJs, effectiveNetwork)
                             if (webView.tag != tagKey) {
                                 webView.tag = tagKey
                                 loadProgress = 0
@@ -580,7 +578,7 @@ private class LocalAwareWebViewClient(
                 candidate = candidate.resolve(segment)
             }
             if (!Files.isRegularFile(candidate)) return null
-            val mimeType = guessWebMimeType(segments.last())
+            val mimeType = guessWebMimeType(segments.last()) ?: return null
             val encoding = if (mimeType.startsWith("text/") || mimeType == "application/javascript" ||
                 mimeType == "application/json" || mimeType == "image/svg+xml"
             ) "UTF-8" else null
@@ -589,30 +587,42 @@ private class LocalAwareWebViewClient(
                 encoding,
                 200,
                 "OK",
-                mapOf("Access-Control-Allow-Origin" to "*"),
+                emptyMap(),
                 candidate.newInputStream()
             )
         }.getOrNull()
     }
 
-    private fun guessWebMimeType(fileName: String): String {
+    private fun guessWebMimeType(fileName: String): String? {
         val ext = fileName.substringAfterLast('.', "").lowercase()
         return when (ext) {
-            "js", "mjs" -> "application/javascript"
+            "js", "mjs", "cjs" -> "application/javascript"
             "css" -> "text/css"
             "html", "htm" -> "text/html"
-            "json" -> "application/json"
+            "json", "map" -> "application/json"
             "svg" -> "image/svg+xml"
             "wasm" -> "application/wasm"
             "png" -> "image/png"
             "jpg", "jpeg" -> "image/jpeg"
             "webp" -> "image/webp"
+            "avif" -> "image/avif"
             "gif" -> "image/gif"
+            "ico" -> "image/x-icon"
+            "bmp" -> "image/bmp"
+            "mp3" -> "audio/mpeg"
+            "m4a", "aac" -> "audio/mp4"
+            "ogg" -> "audio/ogg"
+            "wav" -> "audio/wav"
+            "mp4" -> "video/mp4"
+            "webm" -> "video/webm"
             "woff2" -> "font/woff2"
             "woff" -> "font/woff"
             "ttf" -> "font/ttf"
+            "otf" -> "font/otf"
+            "glsl", "vert", "frag", "obj", "mtl", "gltf", "glb", "fbx", "stl", "hdr", "exr", "bin" ->
+                "application/octet-stream"
             else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-                ?: "application/octet-stream"
+                ?.takeIf { it.startsWith("image/") || it.startsWith("audio/") || it.startsWith("video/") || it.startsWith("font/") }
         }
     }
 }
@@ -622,6 +632,19 @@ private class LocalAwareWebViewClient(
  * checkboxes, blockquotes, links, images, bold/italic/strike/inline code.
  */
 internal object MarkdownRenderer {
+    private val HR_REGEX = Regex("^([-*_]\\s*){3,}$")
+    private val HEADING_REGEX = Regex("^(#{1,6})\\s+(.*)$")
+    private val TABLE_SEP_REGEX = Regex("^\\|?\\s*:?-+:?\\s*(\\|\\s*:?-+:?\\s*)+\\|?$")
+    private val UL_REGEX = Regex("^[-*+]\\s+(.*)$")
+    private val OL_REGEX = Regex("^\\d+\\.\\s+(.*)$")
+    private val OL_CHECK_REGEX = Regex("^\\d+\\.\\s+.*")
+    private val INLINE_CODE_REGEX = Regex("`([^`]+)`")
+    private val BOLD_STAR_REGEX = Regex("\\*\\*([^*]+)\\*\\*")
+    private val BOLD_UNDER_REGEX = Regex("__([^_]+)__")
+    private val STRIKE_REGEX = Regex("~~([^~]+)~~")
+    private val ITALIC_REGEX = Regex("\\*([^*]+)\\*")
+    private val LINK_REGEX = Regex("\\[([^\\]]+)]\\(([^)]+)\\)")
+
     fun toHtmlDocument(
         markdown: String,
         bgHex: String,
@@ -699,7 +722,7 @@ internal object MarkdownRenderer {
             }
 
             // Horizontal rule
-            if (trimmed.matches(Regex("^([-*_]\\s*){3,}$"))) {
+            if (trimmed.matches(HR_REGEX)) {
                 closeLists()
                 out.append("<hr/>\n")
                 i++
@@ -707,7 +730,7 @@ internal object MarkdownRenderer {
             }
 
             // Heading
-            val headingMatch = Regex("^(#{1,6})\\s+(.*)$").find(trimmed)
+            val headingMatch = HEADING_REGEX.find(trimmed)
             if (headingMatch != null) {
                 closeLists()
                 val level = headingMatch.groupValues[1].length
@@ -718,7 +741,7 @@ internal object MarkdownRenderer {
 
             // Table (header | separator | rows)
             if (trimmed.contains('|') && i + 1 < lines.size &&
-                lines[i + 1].trim().matches(Regex("^\\|?\\s*:?-+:?\\s*(\\|\\s*:?-+:?\\s*)+\\|?$"))
+                lines[i + 1].trim().matches(TABLE_SEP_REGEX)
             ) {
                 closeLists()
                 out.append("<table><thead><tr>")
@@ -752,7 +775,7 @@ internal object MarkdownRenderer {
             }
 
             // Unordered list / Task list
-            val ulMatch = Regex("^[-*+]\\s+(.*)$").find(trimmed)
+            val ulMatch = UL_REGEX.find(trimmed)
             if (ulMatch != null) {
                 if (inOl) { out.append("</ol>\n"); inOl = false }
                 if (!inUl) { out.append("<ul>\n"); inUl = true }
@@ -770,7 +793,7 @@ internal object MarkdownRenderer {
             }
 
             // Ordered list
-            val olMatch = Regex("^\\d+\\.\\s+(.*)$").find(trimmed)
+            val olMatch = OL_REGEX.find(trimmed)
             if (olMatch != null) {
                 if (inUl) { out.append("</ul>\n"); inUl = false }
                 if (!inOl) { out.append("<ol>\n"); inOl = true }
@@ -787,7 +810,7 @@ internal object MarkdownRenderer {
                 val next = lines[i].trim()
                 if (next.isEmpty() || next.startsWith("#") || next.startsWith("```") ||
                     next.startsWith(">") || next.startsWith("- ") || next.startsWith("* ") ||
-                    next.matches(Regex("^\\d+\\.\\s+.*"))
+                    next.matches(OL_CHECK_REGEX)
                 ) {
                     break
                 }
@@ -805,12 +828,12 @@ internal object MarkdownRenderer {
 
     private fun renderInline(raw: String): String {
         var s = escapeHtml(raw)
-        s = s.replace(Regex("`([^`]+)`")) { "<code>${it.groupValues[1]}</code>" }
-        s = s.replace(Regex("\\*\\*([^*]+)\\*\\*")) { "<strong>${it.groupValues[1]}</strong>" }
-        s = s.replace(Regex("__([^_]+)__")) { "<strong>${it.groupValues[1]}</strong>" }
-        s = s.replace(Regex("~~([^~]+)~~")) { "<del>${it.groupValues[1]}</del>" }
-        s = s.replace(Regex("\\*([^*]+)\\*")) { "<em>${it.groupValues[1]}</em>" }
-        s = s.replace(Regex("\\[([^\\]]+)]\\(([^)]+)\\)")) { match ->
+        s = s.replace(INLINE_CODE_REGEX) { "<code>${it.groupValues[1]}</code>" }
+        s = s.replace(BOLD_STAR_REGEX) { "<strong>${it.groupValues[1]}</strong>" }
+        s = s.replace(BOLD_UNDER_REGEX) { "<strong>${it.groupValues[1]}</strong>" }
+        s = s.replace(STRIKE_REGEX) { "<del>${it.groupValues[1]}</del>" }
+        s = s.replace(ITALIC_REGEX) { "<em>${it.groupValues[1]}</em>" }
+        s = s.replace(LINK_REGEX) { match ->
             val label = match.groupValues[1]
             val href = match.groupValues[2].trim()
             if (href.startsWith("http://") || href.startsWith("https://") || href.startsWith("mailto:")) {
@@ -822,9 +845,5 @@ internal object MarkdownRenderer {
         return s
     }
 
-    private fun escapeHtml(text: String): String =
-        text.replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-            .replace("\"", "&quot;")
+    private fun escapeHtml(text: String): String = DocumentParseSupport.escapeHtml(text)
 }

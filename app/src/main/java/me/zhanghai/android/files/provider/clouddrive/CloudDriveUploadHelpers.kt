@@ -1,16 +1,11 @@
-/*
- * Copyright (c) 2026 Hai Zhang <dreaming.in.code.zh@gmail.com>
- * All Rights Reserved.
- */
-
 package me.zhanghai.android.files.provider.clouddrive
 
+import me.zhanghai.android.files.provider.common.RemoteHttpClients
 import me.zhanghai.android.files.provider.s3.S3Authentication
 import me.zhanghai.android.files.provider.s3.S3SigV4Signer
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -97,13 +92,74 @@ internal object CloudDriveUploadHelpers {
     fun hasXmlError(body: String): Boolean = XML_ERROR_REGEX.containsMatchIn(body)
 
     fun xmlTagValue(body: String, tag: String): String {
-        val match = Regex("<$tag>([\\s\\S]*?)</$tag>").find(body)?.groupValues?.get(1) ?: ""
-        return match
+        val openToken = "<$tag>"
+        val closeToken = "</$tag>"
+        val start = body.indexOf(openToken)
+        if (start < 0) return ""
+        val contentStart = start + openToken.length
+        val end = body.indexOf(closeToken, contentStart)
+        if (end < 0) return ""
+        return body.substring(contentStart, end)
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&quot;", "\"")
             .replace("&apos;", "'")
             .replace("&amp;", "&")
+    }
+
+    /**
+     * Executes a part PUT upload with monotonic progress tracking and exponential backoff retry.
+     * Returns the ETag header value if present.
+     */
+    @Throws(IOException::class)
+    fun putPartWithRetry(
+        label: String,
+        partNum: Int,
+        localFile: File,
+        start: Long,
+        length: Long,
+        contentType: MediaType?,
+        onProgress: ((Long) -> Unit)?,
+        requireEtag: Boolean = false,
+        requestBuilder: (RequestBody) -> Request
+    ): String {
+        val client = RemoteHttpClients.http1
+        val backoffMs = longArrayOf(500L, 1500L)
+        val attemptTracker = newPartProgressTracker(onProgress)
+        var lastError: IOException? = null
+        for (attempt in 0..2) {
+            val req = requestBuilder(
+                fileSliceRequestBody(localFile, start, length, contentType, attemptTracker())
+            )
+            try {
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val etag = resp.header("ETag").orEmpty()
+                        if (requireEtag && etag.isBlank()) {
+                            throw IOException("$label upload part $partNum missing ETag")
+                        }
+                        return etag
+                    }
+                    val body = resp.body.string().take(300)
+                    val err = IOException("$label upload part $partNum failed (${resp.code}): $body")
+                    if (resp.code in 400..499 && resp.code != 408 && resp.code != 429) {
+                        throw err
+                    }
+                    lastError = err
+                }
+            } catch (e: IOException) {
+                lastError = e
+            }
+            if (attempt < backoffMs.size) {
+                try {
+                    Thread.sleep(backoffMs[attempt])
+                } catch (ie: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw IOException("$label upload interrupted", ie)
+                }
+            }
+        }
+        throw lastError ?: IOException("$label upload part $partNum failed")
     }
 
     fun fileSliceRequestBody(
@@ -173,9 +229,7 @@ internal object CloudDriveUploadHelpers {
         val host = parseEndpointHost(endpoint)
         val bucketHost = if (host.startsWith("$bucket.")) host else "$bucket.$host"
         val address = "https://$bucketHost/${encodeObjectPath(objectKey)}"
-        val client = httpClient.newBuilder()
-            .protocols(listOf(Protocol.HTTP_1_1))
-            .build()
+        val client = RemoteHttpClients.http1
 
         // Step 1: InitiateMultipartUpload
         val initDate = httpDateRfc1123()
@@ -209,15 +263,20 @@ internal object CloudDriveUploadHelpers {
         val count = maxOf(1L, (totalSize + partSize - 1L) / partSize)
         val etags = ArrayList<String>(count.toInt())
         val octetStream = "application/octet-stream".toMediaType()
-        val backoffMs = longArrayOf(500L, 1500L)
         for (index in 0 until count) {
-            val partNum = index + 1
+            val partNum = (index + 1).toInt()
             val start = index * partSize
             val len = minOf(partSize, totalSize - start)
-            val attemptTracker = newPartProgressTracker(onProgress)
-            var partEtag: String? = null
-            var lastError: IOException? = null
-            for (attempt in 0..2) {
+            val etag = putPartWithRetry(
+                label = "OSS",
+                partNum = partNum,
+                localFile = localFile,
+                start = start,
+                length = len,
+                contentType = octetStream,
+                onProgress = onProgress,
+                requireEtag = true
+            ) { body ->
                 val partDate = httpDateRfc1123()
                 val partAuth = ossV1Authorization(
                     accessKey = accessKey,
@@ -228,41 +287,15 @@ internal object CloudDriveUploadHelpers {
                     canonicalResource = "/$bucket/$objectKey?partNumber=$partNum&uploadId=$uploadId",
                     securityToken = securityToken
                 )
-                val partReq = Request.Builder()
+                Request.Builder()
                     .url("$address?partNumber=$partNum&uploadId=$uploadId")
                     .header("Date", partDate)
                     .header("Authorization", partAuth)
                     .apply { if (securityToken.isNotBlank()) header("x-oss-security-token", securityToken) }
-                    .put(fileSliceRequestBody(localFile, start, len, octetStream, attemptTracker()))
+                    .put(body)
                     .build()
-                try {
-                    client.newCall(partReq).execute().use { resp ->
-                        if (resp.isSuccessful) {
-                            partEtag = resp.header("ETag")?.takeIf { it.isNotBlank() }
-                                ?: throw IOException("OSS upload part $partNum missing ETag")
-                            return@use
-                        }
-                        val body = resp.body.string()
-                        val err = IOException("OSS upload part $partNum failed (${resp.code}): $body")
-                        if (resp.code in 400..499 && resp.code != 408 && resp.code != 429) {
-                            throw err
-                        }
-                        lastError = err
-                    }
-                } catch (e: IOException) {
-                    lastError = e
-                }
-                if (partEtag != null) break
-                if (attempt < backoffMs.size) {
-                    try {
-                        Thread.sleep(backoffMs[attempt])
-                    } catch (ie: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        throw IOException("OSS upload interrupted", ie)
-                    }
-                }
             }
-            etags.add(partEtag ?: throw (lastError ?: IOException("OSS upload part $partNum failed")))
+            etags.add(etag)
         }
 
         // Step 3: CompleteMultipartUpload
@@ -316,96 +349,63 @@ internal object CloudDriveUploadHelpers {
         val canonicalPath = "/$bucket/${encodeObjectPath(objectKey)}"
         val baseUrl = "$rawEndpoint$canonicalPath"
         val auth = S3Authentication(accessKey, secretKey)
-        val tokenHeaders = if (securityToken.isNotBlank()) {
-            mapOf("x-amz-security-token" to securityToken)
-        } else {
-            emptyMap()
-        }
+        val tokenHeaders = if (securityToken.isNotBlank()) mapOf("x-amz-security-token" to securityToken) else emptyMap()
 
-        // Step 1: Initiate
-        val initReq = S3SigV4Signer.sign(
-            builder = Request.Builder()
-                .url("$baseUrl?uploads")
-                .post(ByteArray(0).toRequestBody(null)),
-            method = "POST",
-            hostHeader = hostHeader,
-            encodedCanonicalPath = canonicalPath,
-            queryParams = listOf("uploads" to ""),
-            extraHeaders = tokenHeaders,
-            payloadHash = S3SigV4Signer.EMPTY_PAYLOAD_HASH,
-            region = region,
-            auth = auth
-        )
-        val uploadId = httpClient.newCall(initReq).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful || hasXmlError(body)) {
-                throw IOException("S3 init multipart failed (${resp.code}): $body")
+        fun signAndExec(
+            method: String,
+            url: String,
+            query: List<Pair<String, String>>,
+            body: RequestBody,
+            payloadHash: String
+        ): Pair<String, String> {
+            val req = S3SigV4Signer.sign(
+                Request.Builder().url(url).method(method, body),
+                method, hostHeader, canonicalPath, query, tokenHeaders, payloadHash, region, auth
+            )
+            return httpClient.newCall(req).execute().use { resp ->
+                val text = resp.body.string()
+                if (!resp.isSuccessful || (method != "PUT" && hasXmlError(text))) {
+                    throw IOException("S3 $method failed (${resp.code}): $text")
+                }
+                text to resp.header("ETag").orEmpty()
             }
-            xmlTagValue(body, "UploadId").takeIf { it.isNotBlank() }
-                ?: throw IOException("S3 init multipart missing UploadId")
         }
 
-        // Step 2: Upload parts
+        val (initBody, _) = signAndExec(
+            "POST", "$baseUrl?uploads", listOf("uploads" to ""),
+            ByteArray(0).toRequestBody(null), S3SigV4Signer.EMPTY_PAYLOAD_HASH
+        )
+        val uploadId = xmlTagValue(initBody, "UploadId").takeIf { it.isNotBlank() }
+            ?: throw IOException("S3 init multipart missing UploadId")
+
         val totalSize = localFile.length()
         val count = maxOf(1L, (totalSize + partSize - 1L) / partSize)
         val etags = ArrayList<String>(count.toInt())
         val octetStream = "application/octet-stream".toMediaType()
+        val encodedUploadId = URLEncoder.encode(uploadId, "UTF-8")
         for (index in 0 until count) {
             val partNum = index + 1
             val start = index * partSize
             val len = minOf(partSize, totalSize - start)
             val partBytes = RandomAccessFile(localFile, "r").use { raf ->
                 raf.seek(start)
-                val buf = ByteArray(len.toInt())
-                raf.readFully(buf)
-                buf
+                ByteArray(len.toInt()).also { raf.readFully(it) }
             }
-            val payloadHash = S3SigV4Signer.sha256Hex(partBytes)
-            val partReq = S3SigV4Signer.sign(
-                builder = Request.Builder()
-                    .url("$baseUrl?partNumber=$partNum&uploadId=${URLEncoder.encode(uploadId, "UTF-8")}")
-                    .put(partBytes.toRequestBody(octetStream)),
-                method = "PUT",
-                hostHeader = hostHeader,
-                encodedCanonicalPath = canonicalPath,
-                queryParams = listOf("partNumber" to partNum.toString(), "uploadId" to uploadId),
-                extraHeaders = tokenHeaders,
-                payloadHash = payloadHash,
-                region = region,
-                auth = auth
+            val (_, etag) = signAndExec(
+                "PUT", "$baseUrl?partNumber=$partNum&uploadId=$encodedUploadId",
+                listOf("partNumber" to partNum.toString(), "uploadId" to uploadId),
+                partBytes.toRequestBody(octetStream), S3SigV4Signer.sha256Hex(partBytes)
             )
-            val etag = httpClient.newCall(partReq).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw IOException("S3 upload part $partNum failed (${resp.code}): ${resp.body?.string()}")
-                }
-                resp.header("ETag")?.takeIf { it.isNotBlank() }
-                    ?: throw IOException("S3 upload part $partNum missing ETag")
-            }
+            if (etag.isBlank()) throw IOException("S3 upload part $partNum missing ETag")
             etags.add(etag)
             onProgress?.invoke(len)
         }
 
-        // Step 3: Complete
         val xmlBytes = completeMultipartXml(etags).toByteArray(StandardCharsets.UTF_8)
-        val completeReq = S3SigV4Signer.sign(
-            builder = Request.Builder()
-                .url("$baseUrl?uploadId=${URLEncoder.encode(uploadId, "UTF-8")}")
-                .post(xmlBytes.toRequestBody("application/xml".toMediaType())),
-            method = "POST",
-            hostHeader = hostHeader,
-            encodedCanonicalPath = canonicalPath,
-            queryParams = listOf("uploadId" to uploadId),
-            extraHeaders = tokenHeaders,
-            payloadHash = S3SigV4Signer.sha256Hex(xmlBytes),
-            region = region,
-            auth = auth
+        signAndExec(
+            "POST", "$baseUrl?uploadId=$encodedUploadId", listOf("uploadId" to uploadId),
+            xmlBytes.toRequestBody("application/xml".toMediaType()), S3SigV4Signer.sha256Hex(xmlBytes)
         )
-        httpClient.newCall(completeReq).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful || hasXmlError(body)) {
-                throw IOException("S3 complete multipart failed (${resp.code}): $body")
-            }
-        }
     }
 
     private fun parseEndpointHost(endpoint: String): String {

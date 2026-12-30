@@ -1,56 +1,31 @@
-/*
- * Copyright (c) 2026 Hai Zhang <dreaming.in.code.zh@gmail.com>
- * All Rights Reserved.
- */
-
 package me.zhanghai.android.files.viewer.presentation
 
 import android.net.Uri
-import android.util.Base64
-import android.util.Xml
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebView
-import android.webkit.WebViewClient
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import java8.nio.file.Path
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -60,28 +35,29 @@ import me.zhanghai.android.files.file.MimeType
 import me.zhanghai.android.files.file.fileProviderUri
 import me.zhanghai.android.files.theme.LocalAppColors
 import me.zhanghai.android.files.ui.ActionButton
-import me.zhanghai.android.files.ui.AppTopAppBar
-import me.zhanghai.android.files.ui.MenuItem
-import me.zhanghai.android.files.ui.OverflowMenu
 import me.zhanghai.android.files.ui.queryDisplayName
 import me.zhanghai.android.files.util.createViewIntent
 import me.zhanghai.android.files.util.extraPath
 import me.zhanghai.android.files.util.startActivitySafe
 import me.zhanghai.android.files.util.withChooser
+import me.zhanghai.android.files.viewer.common.DocumentParseSupport
+import me.zhanghai.android.files.viewer.common.DocumentParseSupport.attrValue
+import me.zhanghai.android.files.viewer.common.DocumentParseSupport.localNameCompat
 import me.zhanghai.android.files.viewer.common.LegacyPptReader
-import me.zhanghai.android.files.viewer.common.ReadingSystemBarsEffect
+import me.zhanghai.android.files.viewer.common.ReadingWebViewScaffold
+import me.zhanghai.android.files.viewer.common.ReadingZoomMode
 import me.zhanghai.android.files.viewer.common.ViewerInput
-import me.zhanghai.android.files.viewer.common.attachReadingWebViewInteraction
+import me.zhanghai.android.files.viewer.common.ZipAssetStore
 import org.xmlpull.v1.XmlPullParser
-import java.io.ByteArrayInputStream
 import java.io.File
-import java.net.URI
 import java.util.zip.ZipFile
 
+private const val SLIDES_VIRTUAL_HOST = "slides.vfiles"
+private const val SLIDES_BASE_URL = "https://$SLIDES_VIRTUAL_HOST/"
+
 /**
- * Lightweight zero-dependency presentation viewer for PowerPoint (.pptx) and OpenDocument (.odp)
- * decks, rendering slide titles, text/bullet points, tables, embedded images, and speaker notes
- * into clean themed cards with quick slide navigation and scroll-to-hide chrome.
+ * Lightweight zero-dependency presentation viewer for PowerPoint (.pptx/.ppt) and OpenDocument
+ * (.odp) decks, rendering slide cards, tables, streamed embedded images, and speaker notes.
  */
 class PresentationViewerActivity : AppActivity() {
     @Composable
@@ -137,36 +113,56 @@ private fun PresentationViewerScreen(path: Path?, uri: Uri?, mimeType: String) {
     }
 
     var deck by remember(path, uri, isDark) { mutableStateOf<RenderedDeck?>(null) }
+    var contentVersion by remember { mutableIntStateOf(0) }
+    var assetStore by remember { mutableStateOf<ZipAssetStore?>(null) }
     var errorMessage by remember(path, uri) { mutableStateOf<String?>(null) }
-    var isTopBarVisible by rememberSaveable { mutableStateOf(true) }
-    var isImmersive by rememberSaveable { mutableStateOf(false) }
     var isJumpDialogShown by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    val hideSystemBars = isImmersive && !isTopBarVisible
-    ReadingSystemBarsEffect(hideSystemBars = hideSystemBars)
-
-    BackHandler(enabled = hideSystemBars) {
-        isTopBarVisible = true
+    DisposableEffect(Unit) {
+        onDispose {
+            assetStore?.close()
+            assetStore = null
+        }
     }
 
     LaunchedEffect(path, uri, isDark, isOdp, isPpt) {
         deck = null
         errorMessage = null
+        assetStore?.close()
+        assetStore = null
         try {
-            val ext = when {
-                isOdp -> "odp"
-                isPpt -> "ppt"
-                else -> "pptx"
-            }
-            deck = ViewerInput.materializeToFile(context, path, uri, ext).use { handle ->
-                withContext(Dispatchers.IO) {
-                    val palette = SlidePalette(bgHex, cardBgHex, fgHex, mutedHex, accentHex, borderHex, noteBgHex)
-                    when {
-                        isOdp -> PresentationHtmlConverter.convertOdp(handle.file, palette)
-                        isPpt -> PresentationHtmlConverter.convertPpt(handle.file, palette)
-                        else -> PresentationHtmlConverter.convertPptx(handle.file, palette)
+            val palette = SlidePalette(bgHex, cardBgHex, fgHex, mutedHex, accentHex, borderHex, noteBgHex)
+            if (isPpt) {
+                deck = ViewerInput.materializeToFile(context, path, uri, "ppt").use { handle ->
+                    withContext(Dispatchers.IO) {
+                        PresentationHtmlConverter.convertPpt(handle.file, palette)
                     }
+                }
+                contentVersion++
+            } else {
+                val ext = if (isOdp) "odp" else "pptx"
+                val handle = ViewerInput.materializeToFile(context, path, uri, ext)
+                val store = try {
+                    withContext(Dispatchers.IO) { ZipAssetStore(handle) }
+                } catch (t: Throwable) {
+                    handle.close()
+                    throw t
+                }
+                try {
+                    val rendered = withContext(Dispatchers.IO) {
+                        if (isOdp) {
+                            PresentationHtmlConverter.convertOdp(store, palette)
+                        } else {
+                            PresentationHtmlConverter.convertPptx(store, palette)
+                        }
+                    }
+                    assetStore = store
+                    deck = rendered
+                    contentVersion++
+                } catch (t: Throwable) {
+                    store.close()
+                    throw t
                 }
             }
         } catch (t: Throwable) {
@@ -182,165 +178,40 @@ private fun PresentationViewerScreen(path: Path?, uri: Uri?, mimeType: String) {
         null
     }
 
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (hideSystemBars) {
-                            Modifier
-                        } else {
-                            Modifier
-                                .windowInsetsPadding(WindowInsets.statusBars)
-                                .windowInsetsPadding(WindowInsets.navigationBars)
-                        }
-                    )
-            ) {
-                when {
-                    errorMessage != null -> Text(
-                        text = errorMessage!!,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(24.dp),
-                        color = MaterialTheme.colorScheme.error
-                    )
-                    deck == null -> CircularProgressIndicator(
-                        modifier = Modifier.align(Alignment.Center)
-                    )
-                    else -> {
-                        val renderedHtml = deck!!.html
-                        AndroidView(
-                            factory = { ctx ->
-                                WebView(ctx).apply {
-                                    settings.apply {
-                                        builtInZoomControls = true
-                                        displayZoomControls = false
-                                        allowFileAccess = false
-                                        allowContentAccess = false
-                                        blockNetworkLoads = true
-                                        javaScriptEnabled = false
-                                    }
-                                    attachReadingWebViewInteraction(
-                                        webView = this,
-                                        onBarsVisibilityChange = { visible ->
-                                            isTopBarVisible = visible
-                                        },
-                                        onToggleBars = {
-                                            isTopBarVisible = !isTopBarVisible
-                                        },
-                                        onTextZoomChange = null
-                                    )
-                                    webViewClient = object : WebViewClient() {
-                                        override fun shouldInterceptRequest(
-                                            view: WebView?,
-                                            request: WebResourceRequest?
-                                        ): WebResourceResponse? {
-                                            val scheme = request?.url?.scheme?.lowercase()
-                                            if (scheme == "http" || scheme == "https") {
-                                                return WebResourceResponse(
-                                                    "text/plain",
-                                                    "UTF-8",
-                                                    ByteArrayInputStream(ByteArray(0))
-                                                )
-                                            }
-                                            return null
-                                        }
-                                    }
-                                    webViewRef = this
-                                }
-                            },
-                            update = { webView ->
-                                webViewRef = webView
-                                if (webView.tag != renderedHtml) {
-                                    webView.tag = renderedHtml
-                                    webView.loadDataWithBaseURL(
-                                        "https://slides.vfiles/",
-                                        renderedHtml,
-                                        "text/html",
-                                        "UTF-8",
-                                        null
-                                    )
-                                }
-                            },
-                            onRelease = { webView ->
-                                if (webViewRef == webView) {
-                                    webViewRef = null
-                                }
-                                webView.stopLoading()
-                                webView.loadUrl("about:blank")
-                                webView.destroy()
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
+    ReadingWebViewScaffold(
+        title = title.ifEmpty { stringResource(R.string.presentation_viewer_title) },
+        subtitle = subtitle,
+        baseUrl = SLIDES_BASE_URL,
+        virtualHost = SLIDES_VIRTUAL_HOST,
+        html = deck?.html,
+        contentVersion = contentVersion,
+        errorMessage = errorMessage,
+        zoomMode = ReadingZoomMode.VIEWPORT,
+        assetStore = assetStore,
+        onWebViewChanged = { webViewRef = it },
+        extraActions = {
+            if (slideCount > 1) {
+                ActionButton(
+                    R.drawable.menu_icon_control_normal_24dp,
+                    stringResource(R.string.presentation_viewer_slides)
+                ) { isJumpDialogShown = true }
             }
-
-            AnimatedVisibility(
-                visible = isTopBarVisible,
-                modifier = Modifier.align(Alignment.TopCenter),
-                enter = fadeIn() + slideInVertically { -it },
-                exit = fadeOut() + slideOutVertically { -it }
-            ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                    shadowElevation = 2.dp
+            val openUri = path?.fileProviderUri ?: uri
+            if (openUri != null) {
+                ActionButton(
+                    R.drawable.open_with_icon_control_normal_24dp,
+                    stringResource(R.string.file_item_action_open_with)
                 ) {
-                    AppTopAppBar(
-                        title = title.ifEmpty { stringResource(R.string.presentation_viewer_title) },
-                        subtitle = subtitle,
-                        actions = {
-                            if (slideCount > 1) {
-                                ActionButton(
-                                    R.drawable.menu_icon_control_normal_24dp,
-                                    stringResource(R.string.presentation_viewer_slides)
-                                ) { isJumpDialogShown = true }
-                            }
-                            val openUri = path?.fileProviderUri ?: uri
-                            if (openUri != null) {
-                                ActionButton(
-                                    R.drawable.open_with_icon_control_normal_24dp,
-                                    stringResource(R.string.file_item_action_open_with)
-                                ) {
-                                    val openMime = if (isOdp) {
-                                        MimeType("application/vnd.oasis.opendocument.presentation")
-                                    } else {
-                                        MimeType("application/vnd.openxmlformats-officedocument.presentationml.presentation")
-                                    }
-                                    context.startActivitySafe(openUri.createViewIntent(openMime).withChooser())
-                                }
-                            }
-                            OverflowMenu { dismiss ->
-                                MenuItem(
-                                    null,
-                                    stringResource(
-                                        if (isImmersive) {
-                                            R.string.text_reader_exit_immersive
-                                        } else {
-                                            R.string.text_reader_enter_immersive
-                                        }
-                                    )
-                                ) {
-                                    dismiss()
-                                    if (!isImmersive) {
-                                        isImmersive = true
-                                        isTopBarVisible = false
-                                    } else {
-                                        isImmersive = false
-                                        isTopBarVisible = true
-                                    }
-                                }
-                            }
-                        }
-                    )
+                    val openMime = when {
+                        isOdp -> MimeType("application/vnd.oasis.opendocument.presentation")
+                        isPpt -> MimeType("application/vnd.ms-powerpoint")
+                        else -> MimeType("application/vnd.openxmlformats-officedocument.presentationml.presentation")
+                    }
+                    context.startActivitySafe(openUri.createViewIntent(openMime).withChooser())
                 }
             }
         }
-    }
+    )
 
     val currentDeck = deck
     if (isJumpDialogShown && currentDeck != null) {
@@ -358,7 +229,7 @@ private fun PresentationViewerScreen(path: Path?, uri: Uri?, mimeType: String) {
                                 .fillMaxWidth()
                                 .clickable {
                                     isJumpDialogShown = false
-                                    webViewRef?.loadUrl("https://slides.vfiles/#slide-${slide.number}")
+                                    webViewRef?.loadUrl("$SLIDES_BASE_URL#slide-${slide.number}")
                                 }
                                 .padding(vertical = 10.dp, horizontal = 4.dp)
                         )
@@ -385,8 +256,9 @@ private data class SlidePalette(
 )
 
 private object PresentationHtmlConverter {
-    private const val MAX_INLINE_IMAGE_BYTES = 2 * 1024 * 1024
     private const val MAX_SLIDES = 250
+    private val HTML_TAG_REGEX = Regex("<[^>]+>")
+    private val SLIDE_XML_REGEX = Regex("^ppt/slides/slide(\\d+)\\.xml$", RegexOption.IGNORE_CASE)
 
     fun convertPpt(file: File, palette: SlidePalette): RenderedDeck {
         val rawSlides = LegacyPptReader.extractSlides(file).take(MAX_SLIDES)
@@ -395,170 +267,166 @@ private object PresentationHtmlConverter {
         for (slide in rawSlides) {
             slides += SlideSummary(slide.number, slide.title)
             val slideHtml = StringBuilder()
-            slideHtml.append("<h2>").append(escapeHtml(slide.title)).append("</h2>")
+            slideHtml.append("<h2>").append(DocumentParseSupport.escapeHtml(slide.title)).append("</h2>")
             for (p in slide.paragraphs) {
-                slideHtml.append("<p>").append(escapeHtml(p)).append("</p>")
+                slideHtml.append("<p>").append(DocumentParseSupport.escapeHtml(p)).append("</p>")
             }
             appendSlideCard(body, slide.number, slideHtml.toString(), "")
         }
         return RenderedDeck(wrapDocument(body.toString(), palette), slides)
     }
 
-    fun convertPptx(file: File, palette: SlidePalette): RenderedDeck {
-        ZipFile(file).use { zip ->
-            val slidePaths = resolvePptxSlidePaths(zip).take(MAX_SLIDES)
-            val slides = ArrayList<SlideSummary>()
-            val body = StringBuilder()
+    fun convertPptx(store: ZipAssetStore, palette: SlidePalette): RenderedDeck {
+        val zip = store.zipFile
+        val slidePaths = resolvePptxSlidePaths(zip).take(MAX_SLIDES)
+        val slides = ArrayList<SlideSummary>()
+        val body = StringBuilder()
 
-            slidePaths.forEachIndexed { idx, slidePath ->
-                val slideNo = idx + 1
-                val relsPath = slidePath.substringBeforeLast('/', "ppt/slides") +
-                    "/_rels/" + slidePath.substringAfterLast('/') + ".rels"
-                val rels = readRelationships(zip, relsPath, slidePath.substringBeforeLast('/', "ppt/slides"))
-                val parsed = parsePptxSlide(zip, slidePath, rels)
-                val notesTarget = rels.values.firstOrNull { it.contains("notesSlides/", ignoreCase = true) }
-                val notesText = notesTarget?.let { parsePptxNotes(zip, it) }.orEmpty()
+        slidePaths.forEachIndexed { idx, slidePath ->
+            val slideNo = idx + 1
+            val slideDir = slidePath.substringBeforeLast('/', "ppt/slides")
+            val relsPath = "$slideDir/_rels/${slidePath.substringAfterLast('/')}.rels"
+            val rels = DocumentParseSupport.readZipRelationships(zip, relsPath, slideDir)
+            val parsed = parsePptxSlide(store, slidePath, rels)
+            val notesTarget = rels.values.firstOrNull { it.contains("notesSlides/", ignoreCase = true) }
+            val notesText = notesTarget?.let { path ->
+                DocumentParseSupport.extractOoxmlParagraphTexts(zip, path, skipDigitsOnly = true)
+                    .joinToString("<br/>") { DocumentParseSupport.escapeHtml(it) }
+            }.orEmpty()
 
-                val label = parsed.title.ifBlank { "Slide $slideNo" }
-                slides += SlideSummary(slideNo, label)
-                appendSlideCard(body, slideNo, parsed.html, notesText)
-            }
-
-            if (slides.isEmpty()) {
-                body.append("<div class=\"empty\">No slides found</div>")
-            }
-            return RenderedDeck(wrapDocument(body.toString(), palette), slides)
+            val label = parsed.title.ifBlank { "Slide $slideNo" }
+            slides += SlideSummary(slideNo, label)
+            appendSlideCard(body, slideNo, parsed.html, notesText)
         }
+
+        if (slides.isEmpty()) {
+            body.append("<div class=\"empty\">No slides found</div>")
+        }
+        return RenderedDeck(wrapDocument(body.toString(), palette), slides)
     }
 
-    fun convertOdp(file: File, palette: SlidePalette): RenderedDeck {
-        ZipFile(file).use { zip ->
-            val contentEntry = zip.getEntry("content.xml") ?: error("Missing content.xml")
-            val slides = ArrayList<SlideSummary>()
-            val body = StringBuilder()
+    fun convertOdp(store: ZipAssetStore, palette: SlidePalette): RenderedDeck {
+        val zip = store.zipFile
+        val contentEntry = zip.getEntry("content.xml") ?: error("Missing content.xml")
+        val slides = ArrayList<SlideSummary>()
+        val body = StringBuilder()
 
-            zip.getInputStream(contentEntry).use { stream ->
-                val parser = Xml.newPullParser()
-                parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-                parser.setInput(stream, "UTF-8")
+        zip.getInputStream(contentEntry).use { stream ->
+            val parser = DocumentParseSupport.newXmlPullParser(stream)
+            var event = parser.eventType
+            var inPage = false
+            var inNotes = false
+            var inTable = false
+            var inParagraph = false
+            var inListItem = false
+            var slideNo = 0
+            var slideTitle = ""
+            val slideHtml = StringBuilder()
+            val notesHtml = StringBuilder()
+            val paraText = StringBuilder()
 
-                var event = parser.eventType
-                var inPage = false
-                var inNotes = false
-                var inTable = false
-                var inParagraph = false
-                var inListItem = false
-                var slideNo = 0
-                var slideTitle = ""
-                val slideHtml = StringBuilder()
-                val notesHtml = StringBuilder()
-                val paraText = StringBuilder()
-
-                while (event != XmlPullParser.END_DOCUMENT && slides.size < MAX_SLIDES) {
-                    val localName = parser.name?.substringAfter(':')
-                    when (event) {
-                        XmlPullParser.START_TAG -> when (localName) {
-                            "page" -> {
-                                inPage = true
-                                inNotes = false
-                                slideNo++
-                                slideTitle = attrValue(parser, "name").orEmpty()
-                                slideHtml.setLength(0)
-                                notesHtml.setLength(0)
-                            }
-                            "notes" -> if (inPage) inNotes = true
-                            "table" -> if (inPage && !inNotes) {
-                                inTable = true
-                                slideHtml.append("<table>")
-                            }
-                            "table-row" -> if (inTable) slideHtml.append("<tr>")
-                            "table-cell" -> if (inTable) slideHtml.append("<td>")
-                            "list" -> if (inPage && !inNotes) slideHtml.append("<ul>")
-                            "list-item" -> if (inPage && !inNotes) {
-                                inListItem = true
-                                slideHtml.append("<li>")
-                            }
-                            "p", "h" -> if (inPage) {
-                                inParagraph = true
-                                paraText.setLength(0)
-                            }
-                            "line-break" -> if (inParagraph) paraText.append("\n")
-                            "tab" -> if (inParagraph) paraText.append("    ")
-                            "image" -> if (inPage && !inNotes) {
-                                val href = attrValue(parser, "href")?.removePrefix("./")
-                                if (href != null) {
-                                    embedImageTag(zip, href)?.let { slideHtml.append(it) }
-                                }
-                            }
+            while (event != XmlPullParser.END_DOCUMENT && slides.size < MAX_SLIDES) {
+                val localName = parser.localNameCompat()
+                when (event) {
+                    XmlPullParser.START_TAG -> when (localName) {
+                        "page" -> {
+                            inPage = true
+                            inNotes = false
+                            slideNo++
+                            slideTitle = parser.attrValue("name").orEmpty()
+                            slideHtml.setLength(0)
+                            notesHtml.setLength(0)
                         }
-                        XmlPullParser.TEXT -> if (inParagraph) {
-                            paraText.append(parser.text)
+                        "notes" -> if (inPage) inNotes = true
+                        "table" -> if (inPage && !inNotes) {
+                            inTable = true
+                            slideHtml.append("<table>")
                         }
-                        XmlPullParser.END_TAG -> when (localName) {
-                            "p", "h" -> if (inParagraph) {
-                                val text = paraText.toString().trim()
-                                if (text.isNotEmpty()) {
-                                    if (inNotes) {
-                                        notesHtml.append(escapeHtml(text)).append("<br/>")
-                                    } else {
-                                        if (slideTitle.isBlank() || slideTitle.startsWith("page", ignoreCase = true)) {
-                                            slideTitle = text.take(80)
-                                        }
-                                        val escaped = escapeHtml(text).replace("\n", "<br/>")
-                                        when {
-                                            inTable || inListItem -> slideHtml.append(escaped)
-                                            slideHtml.isEmpty() -> slideHtml.append("<h2>").append(escaped).append("</h2>")
-                                            else -> slideHtml.append("<p>").append(escaped).append("</p>")
-                                        }
-                                    }
-                                }
-                                inParagraph = false
-                            }
-                            "list-item" -> if (inListItem) {
-                                slideHtml.append("</li>")
-                                inListItem = false
-                            }
-                            "list" -> if (inPage && !inNotes) slideHtml.append("</ul>")
-                            "table-cell" -> if (inTable) slideHtml.append("</td>")
-                            "table-row" -> if (inTable) slideHtml.append("</tr>")
-                            "table" -> if (inTable) {
-                                slideHtml.append("</table>")
-                                inTable = false
-                            }
-                            "notes" -> inNotes = false
-                            "page" -> if (inPage) {
-                                val label = slideTitle.ifBlank { "Slide $slideNo" }
-                                slides += SlideSummary(slideNo, label)
-                                appendSlideCard(body, slideNo, slideHtml.toString(), notesHtml.toString())
-                                inPage = false
+                        "table-row" -> if (inTable) slideHtml.append("<tr>")
+                        "table-cell" -> if (inTable) slideHtml.append("<td>")
+                        "list" -> if (inPage && !inNotes) slideHtml.append("<ul>")
+                        "list-item" -> if (inPage && !inNotes) {
+                            inListItem = true
+                            slideHtml.append("<li>")
+                        }
+                        "p", "h" -> if (inPage) {
+                            inParagraph = true
+                            paraText.setLength(0)
+                        }
+                        "line-break" -> if (inParagraph) paraText.append("\n")
+                        "tab" -> if (inParagraph) paraText.append("    ")
+                        "image" -> if (inPage && !inNotes) {
+                            val href = parser.attrValue("href")?.removePrefix("./")
+                            if (href != null) {
+                                store.buildImageTag(SLIDES_BASE_URL, href)?.let { slideHtml.append(it) }
                             }
                         }
                     }
-                    event = parser.next()
+                    XmlPullParser.TEXT -> if (inParagraph) paraText.append(parser.text)
+                    XmlPullParser.END_TAG -> when (localName) {
+                        "p", "h" -> if (inParagraph) {
+                            val text = paraText.toString().trim()
+                            if (text.isNotEmpty()) {
+                                if (inNotes) {
+                                    notesHtml.append(DocumentParseSupport.escapeHtml(text)).append("<br/>")
+                                } else {
+                                    if (slideTitle.isBlank() || slideTitle.startsWith("page", ignoreCase = true)) {
+                                        slideTitle = text.take(80)
+                                    }
+                                    val escaped = DocumentParseSupport.escapeHtml(text).replace("\n", "<br/>")
+                                    when {
+                                        inTable || inListItem -> slideHtml.append(escaped)
+                                        slideHtml.isEmpty() -> slideHtml.append("<h2>").append(escaped).append("</h2>")
+                                        else -> slideHtml.append("<p>").append(escaped).append("</p>")
+                                    }
+                                }
+                            }
+                            inParagraph = false
+                        }
+                        "list-item" -> if (inListItem) {
+                            slideHtml.append("</li>")
+                            inListItem = false
+                        }
+                        "list" -> if (inPage && !inNotes) slideHtml.append("</ul>")
+                        "table-cell" -> if (inTable) slideHtml.append("</td>")
+                        "table-row" -> if (inTable) slideHtml.append("</tr>")
+                        "table" -> if (inTable) {
+                            slideHtml.append("</table>")
+                            inTable = false
+                        }
+                        "notes" -> inNotes = false
+                        "page" -> if (inPage) {
+                            val label = slideTitle.ifBlank { "Slide $slideNo" }
+                            slides += SlideSummary(slideNo, label)
+                            appendSlideCard(body, slideNo, slideHtml.toString(), notesHtml.toString())
+                            inPage = false
+                        }
+                    }
                 }
+                event = parser.next()
             }
-
-            if (slides.isEmpty()) {
-                body.append("<div class=\"empty\">No slides found</div>")
-            }
-            return RenderedDeck(wrapDocument(body.toString(), palette), slides)
         }
+
+        if (slides.isEmpty()) {
+            body.append("<div class=\"empty\">No slides found</div>")
+        }
+        return RenderedDeck(wrapDocument(body.toString(), palette), slides)
     }
 
     private fun resolvePptxSlidePaths(zip: ZipFile): List<String> {
-        val presentationRels = readRelationships(zip, "ppt/_rels/presentation.xml.rels", "ppt")
+        val presentationRels = DocumentParseSupport.readZipRelationships(
+            zip,
+            "ppt/_rels/presentation.xml.rels",
+            "ppt"
+        )
         val ordered = ArrayList<String>()
-        val presEntry = zip.getEntry("ppt/presentation.xml")
-        if (presEntry != null) {
+        zip.getEntry("ppt/presentation.xml")?.let { presEntry ->
             zip.getInputStream(presEntry).use { stream ->
-                val parser = Xml.newPullParser()
-                parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-                parser.setInput(stream, "UTF-8")
+                val parser = DocumentParseSupport.newXmlPullParser(stream)
                 var event = parser.eventType
                 while (event != XmlPullParser.END_DOCUMENT) {
-                    if (event == XmlPullParser.START_TAG && parser.name?.substringAfter(':') == "sldId") {
-                        val relId = attrValue(parser, "id")
-                        val target = relId?.let { presentationRels[it] }
+                    if (event == XmlPullParser.START_TAG && parser.localNameCompat() == "sldId") {
+                        val target = parser.attrValue("id")?.let { presentationRels[it] }
                         if (target != null && zip.getEntry(target) != null) {
                             ordered += target
                         }
@@ -571,30 +439,28 @@ private object PresentationHtmlConverter {
 
         val fallback = ArrayList<String>()
         val entries = zip.entries()
-        val regex = Regex("^ppt/slides/slide(\\d+)\\.xml$", RegexOption.IGNORE_CASE)
         while (entries.hasMoreElements()) {
             val name = entries.nextElement().name
-            if (regex.matches(name)) fallback += name
+            if (SLIDE_XML_REGEX.matches(name)) fallback += name
         }
-        return fallback.sortedBy { regex.find(it)?.groupValues?.get(1)?.toIntOrNull() ?: Int.MAX_VALUE }
+        return fallback.sortedBy {
+            SLIDE_XML_REGEX.find(it)?.groupValues?.get(1)?.toIntOrNull() ?: Int.MAX_VALUE
+        }
     }
 
     private data class ParsedSlide(val title: String, val html: String)
 
     private fun parsePptxSlide(
-        zip: ZipFile,
+        store: ZipAssetStore,
         slidePath: String,
         rels: Map<String, String>
     ): ParsedSlide {
-        val entry = zip.getEntry(slidePath) ?: return ParsedSlide("", "")
+        val entry = store.zipFile.getEntry(slidePath) ?: return ParsedSlide("", "")
         val html = StringBuilder()
         var firstTitle = ""
 
-        zip.getInputStream(entry).use { stream ->
-            val parser = Xml.newPullParser()
-            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-            parser.setInput(stream, "UTF-8")
-
+        store.zipFile.getInputStream(entry).use { stream ->
+            val parser = DocumentParseSupport.newXmlPullParser(stream)
             var event = parser.eventType
             var inShape = false
             var isTitleShape = false
@@ -611,7 +477,7 @@ private object PresentationHtmlConverter {
 
             fun flushRun() {
                 if (runText.isNotEmpty()) {
-                    var frag = escapeHtml(runText.toString())
+                    var frag = DocumentParseSupport.escapeHtml(runText.toString())
                     if (runBold) frag = "<strong>$frag</strong>"
                     if (runItalic) frag = "<em>$frag</em>"
                     paraHtml.append(frag)
@@ -620,7 +486,7 @@ private object PresentationHtmlConverter {
             }
 
             while (event != XmlPullParser.END_DOCUMENT) {
-                val localName = parser.name?.substringAfter(':')
+                val localName = parser.localNameCompat()
                 when (event) {
                     XmlPullParser.START_TAG -> when (localName) {
                         "sp" -> {
@@ -628,7 +494,7 @@ private object PresentationHtmlConverter {
                             isTitleShape = false
                         }
                         "ph" -> if (inShape) {
-                            val type = attrValue(parser, "type")?.lowercase().orEmpty()
+                            val type = parser.attrValue("type")?.lowercase().orEmpty()
                             if (type == "title" || type == "ctrtitle" || type == "subtitle") {
                                 isTitleShape = true
                             }
@@ -646,15 +512,11 @@ private object PresentationHtmlConverter {
                             paraHtml.setLength(0)
                         }
                         "pPr" -> if (inParagraph) {
-                            paraIndentLevel = attrValue(parser, "lvl")?.toIntOrNull()?.coerceIn(0, 4) ?: 0
+                            paraIndentLevel = parser.attrValue("lvl")?.toIntOrNull()?.coerceIn(0, 4) ?: 0
                             if (paraIndentLevel > 0) paraIsBullet = true
                         }
-                        "buChar", "buAutoNum" -> if (inParagraph) {
-                            paraIsBullet = true
-                        }
-                        "buNone" -> if (inParagraph) {
-                            paraIsBullet = false
-                        }
+                        "buChar", "buAutoNum" -> if (inParagraph) paraIsBullet = true
+                        "buNone" -> if (inParagraph) paraIsBullet = false
                         "r" -> {
                             inRun = true
                             runBold = false
@@ -662,9 +524,9 @@ private object PresentationHtmlConverter {
                             runText.setLength(0)
                         }
                         "rPr" -> if (inRun) {
-                            val b = attrValue(parser, "b")
+                            val b = parser.attrValue("b")
                             if (b == "1" || b.equals("true", ignoreCase = true)) runBold = true
-                            val i = attrValue(parser, "i")
+                            val i = parser.attrValue("i")
                             if (i == "1" || i.equals("true", ignoreCase = true)) runItalic = true
                         }
                         "t" -> if (inRun) inText = true
@@ -673,16 +535,13 @@ private object PresentationHtmlConverter {
                             paraHtml.append("<br/>")
                         }
                         "blip" -> {
-                            val embedId = attrValue(parser, "embed")
-                            val target = embedId?.let { rels[it] }
+                            val target = parser.attrValue("embed")?.let { rels[it] }
                             if (target != null) {
-                                embedImageTag(zip, target)?.let { html.append(it) }
+                                store.buildImageTag(SLIDES_BASE_URL, target)?.let { html.append(it) }
                             }
                         }
                     }
-                    XmlPullParser.TEXT -> if (inText) {
-                        runText.append(parser.text)
-                    }
+                    XmlPullParser.TEXT -> if (inText) runText.append(parser.text)
                     XmlPullParser.END_TAG -> when (localName) {
                         "t" -> inText = false
                         "r" -> {
@@ -692,7 +551,7 @@ private object PresentationHtmlConverter {
                         "p" -> {
                             val content = paraHtml.toString().trim()
                             if (content.isNotEmpty()) {
-                                val plainText = content.replace(Regex("<[^>]+>"), "").trim()
+                                val plainText = content.replace(HTML_TAG_REGEX, "").trim()
                                 if (firstTitle.isEmpty() && (isTitleShape || !inTable)) {
                                     firstTitle = plainText.take(80)
                                 }
@@ -726,103 +585,6 @@ private object PresentationHtmlConverter {
             }
         }
         return ParsedSlide(firstTitle, html.toString())
-    }
-
-    private fun parsePptxNotes(zip: ZipFile, notesPath: String): String {
-        val entry = zip.getEntry(notesPath) ?: return ""
-        val lines = ArrayList<String>()
-        zip.getInputStream(entry).use { stream ->
-            val parser = Xml.newPullParser()
-            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-            parser.setInput(stream, "UTF-8")
-            var event = parser.eventType
-            var inParagraph = false
-            var inText = false
-            val para = StringBuilder()
-            while (event != XmlPullParser.END_DOCUMENT) {
-                val localName = parser.name?.substringAfter(':')
-                when (event) {
-                    XmlPullParser.START_TAG -> when (localName) {
-                        "p" -> {
-                            inParagraph = true
-                            para.setLength(0)
-                        }
-                        "t" -> if (inParagraph) inText = true
-                    }
-                    XmlPullParser.TEXT -> if (inText) para.append(parser.text)
-                    XmlPullParser.END_TAG -> when (localName) {
-                        "t" -> inText = false
-                        "p" -> {
-                            val text = para.toString().trim()
-                            // Skip standalone slide-number placeholders in notes.
-                            if (text.isNotEmpty() && !text.all { it.isDigit() }) {
-                                lines += escapeHtml(text)
-                            }
-                            inParagraph = false
-                        }
-                    }
-                }
-                event = parser.next()
-            }
-        }
-        return lines.joinToString("<br/>")
-    }
-
-    private fun readRelationships(
-        zip: ZipFile,
-        relsPath: String,
-        baseDir: String
-    ): Map<String, String> {
-        val rels = HashMap<String, String>()
-        val entry = zip.getEntry(relsPath) ?: return rels
-        zip.getInputStream(entry).use { stream ->
-            val parser = Xml.newPullParser()
-            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-            parser.setInput(stream, "UTF-8")
-            var event = parser.eventType
-            while (event != XmlPullParser.END_DOCUMENT) {
-                if (event == XmlPullParser.START_TAG && parser.name?.substringAfter(':') == "Relationship") {
-                    val id = attrValue(parser, "Id")
-                    val target = attrValue(parser, "Target")
-                    val targetMode = attrValue(parser, "TargetMode")
-                    if (id != null && target != null && !targetMode.equals("External", ignoreCase = true)) {
-                        rels[id] = normalizeZipPath(baseDir, target)
-                    }
-                }
-                event = parser.next()
-            }
-        }
-        return rels
-    }
-
-    private fun normalizeZipPath(baseDir: String, target: String): String {
-        val joined = if (target.startsWith("/")) {
-            target.removePrefix("/")
-        } else if (baseDir.isEmpty()) {
-            target
-        } else {
-            "$baseDir/$target"
-        }
-        return runCatching {
-            URI.create("https://slides.vfiles/$joined").normalize().path.removePrefix("/")
-        }.getOrDefault(joined)
-    }
-
-    private fun embedImageTag(zip: ZipFile, entryPath: String): String? {
-        val entry = zip.getEntry(entryPath) ?: return null
-        if (entry.size > MAX_INLINE_IMAGE_BYTES) return null
-        val mime = when (entryPath.substringAfterLast('.', "").lowercase()) {
-            "png" -> "image/png"
-            "jpg", "jpeg" -> "image/jpeg"
-            "gif" -> "image/gif"
-            "webp" -> "image/webp"
-            "svg" -> "image/svg+xml"
-            else -> return null
-        }
-        val bytes = zip.getInputStream(entry).use { it.readBytes() }
-        if (bytes.size > MAX_INLINE_IMAGE_BYTES) return null
-        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-        return "<img src=\"data:$mime;base64,$b64\"/>"
     }
 
     private fun appendSlideCard(out: StringBuilder, slideNo: Int, slideHtml: String, notesHtml: String) {
@@ -871,20 +633,4 @@ private object PresentationHtmlConverter {
         <body>$body</body>
         </html>
     """.trimIndent()
-
-    private fun attrValue(parser: XmlPullParser, localAttr: String): String? {
-        for (i in 0 until parser.attributeCount) {
-            val name = parser.getAttributeName(i)
-            if (name == localAttr || name.endsWith(":$localAttr")) {
-                return parser.getAttributeValue(i)
-            }
-        }
-        return null
-    }
-
-    private fun escapeHtml(text: String): String =
-        text.replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-            .replace("\"", "&quot;")
 }

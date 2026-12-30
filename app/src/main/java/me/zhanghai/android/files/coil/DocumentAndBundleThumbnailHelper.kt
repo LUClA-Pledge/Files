@@ -1,8 +1,3 @@
-/*
- * Copyright (c) 2026 Hai Zhang <dreaming.in.code.zh@gmail.com>
- * All Rights Reserved.
- */
-
 package me.zhanghai.android.files.coil
 
 import android.content.Context
@@ -13,7 +8,6 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
-import android.util.Xml
 import androidx.core.graphics.createBitmap
 import me.zhanghai.android.appiconloader.AppIconLoader
 import me.zhanghai.android.files.compat.getPackageArchiveInfoCompat
@@ -28,11 +22,10 @@ import me.zhanghai.android.files.file.isPptx
 import me.zhanghai.android.files.file.isRtf
 import me.zhanghai.android.files.file.isTextOrCode
 import me.zhanghai.android.files.file.isXlsx
+import me.zhanghai.android.files.viewer.common.DocumentParseSupport
 import me.zhanghai.android.files.viewer.text.detectCharset
-import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.io.FileInputStream
-import java.io.InputStream
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -342,73 +335,28 @@ object DocumentAndBundleThumbnailHelper {
         runCatching {
             val bytes = readLeadingBytes(file, MAX_TEXT_SAMPLE_BYTES)
             if (bytes.isEmpty() || looksBinary(bytes)) return@runCatching emptyList()
-            val charset = bytes.detectCharset()
-            val text = String(bytes, charset).removePrefix("\uFEFF")
+            val text = String(bytes, bytes.detectCharset()).removePrefix("\uFEFF")
             val delimiter = if (isTsv) '\t' else ','
-            val rows = mutableListOf<List<String>>()
-            for (rawLine in text.lineSequence()) {
-                val trimmed = rawLine.trim()
-                if (trimmed.isEmpty()) continue
-                val cells = parseSimpleDelimitedLine(trimmed, delimiter, MAX_TABLE_COLS)
-                if (cells.any { it.isNotBlank() }) {
-                    rows += cells
-                    if (rows.size >= MAX_TABLE_ROWS) break
-                }
-            }
-            rows
+            DocumentParseSupport.parseDelimitedRows(
+                text = text,
+                delimiter = delimiter,
+                maxRows = MAX_TABLE_ROWS,
+                maxCols = MAX_TABLE_COLS,
+                skipBlankRows = true
+            ).first
         }.getOrDefault(emptyList())
-
-    private fun parseSimpleDelimitedLine(
-        line: String,
-        delimiter: Char,
-        maxCols: Int
-    ): List<String> {
-        val result = ArrayList<String>(maxCols)
-        val sb = StringBuilder()
-        var inQuotes = false
-        var i = 0
-        while (i < line.length && result.size < maxCols) {
-            val ch = line[i]
-            when {
-                ch == '"' -> {
-                    if (inQuotes && i + 1 < line.length && line[i + 1] == '"') {
-                        sb.append('"')
-                        i++
-                    } else {
-                        inQuotes = !inQuotes
-                    }
-                }
-                ch == delimiter && !inQuotes -> {
-                    result += sb.toString().trim()
-                    sb.setLength(0)
-                }
-                else -> sb.append(ch)
-            }
-            i++
-        }
-        if (result.size < maxCols) {
-            result += sb.toString().trim()
-        }
-        return result
-    }
 
     private fun extractDocxPreviewLines(file: File): List<String> =
         runCatching {
             ZipFile(file).use { zip ->
-                val entry = zip.getEntry("word/document.xml") ?: return@use emptyList()
-                zip.getInputStream(entry).use { input ->
-                    parseParagraphTexts(input, paragraphTag = "p", textTag = "t", MAX_PREVIEW_LINES)
-                }
+                DocumentParseSupport.extractOoxmlParagraphTexts(zip, "word/document.xml", MAX_PREVIEW_LINES)
             }
         }.getOrDefault(emptyList())
 
     private fun extractOdtPreviewLines(file: File): List<String> =
         runCatching {
             ZipFile(file).use { zip ->
-                val entry = zip.getEntry("content.xml") ?: return@use emptyList()
-                zip.getInputStream(entry).use { input ->
-                    parseOdfParagraphTexts(input, MAX_PREVIEW_LINES)
-                }
+                DocumentParseSupport.extractOdfParagraphTexts(zip, MAX_PREVIEW_LINES)
             }
         }.getOrDefault(emptyList())
 
@@ -416,21 +364,16 @@ object DocumentAndBundleThumbnailHelper {
         runCatching {
             ZipFile(file).use { zip ->
                 val slideEntry = zip.getEntry("ppt/slides/slide1.xml")
-                    ?: findFirstMatchingEntry(zip, "ppt/slides/slide", ".xml")
+                    ?: DocumentParseSupport.findFirstMatchingEntry(zip, "ppt/slides/slide", ".xml")
                     ?: return@use emptyList()
-                zip.getInputStream(slideEntry).use { input ->
-                    parseParagraphTexts(input, paragraphTag = "p", textTag = "t", maxLines = 6)
-                }
+                DocumentParseSupport.extractOoxmlParagraphTexts(zip, slideEntry.name, maxLines = 6)
             }
         }.getOrDefault(emptyList())
 
     private fun extractOdpPreviewLines(file: File): List<String> =
         runCatching {
             ZipFile(file).use { zip ->
-                val entry = zip.getEntry("content.xml") ?: return@use emptyList()
-                zip.getInputStream(entry).use { input ->
-                    parseOdfParagraphTexts(input, maxLines = 6)
-                }
+                DocumentParseSupport.extractOdfParagraphTexts(zip, maxLines = 6)
             }
         }.getOrDefault(emptyList())
 
@@ -440,348 +383,29 @@ object DocumentAndBundleThumbnailHelper {
             if (bytes.isEmpty()) return@runCatching emptyList()
             val raw = String(bytes, Charsets.ISO_8859_1)
             if (!raw.trimStart().startsWith("{\\rtf")) return@runCatching emptyList()
-            val plain = stripRtfToText(raw)
+            val plain = DocumentParseSupport.parseRtf(bytes, asHtml = false, maxPlainChars = 1024)
             collectNonBlankLines(plain, MAX_PREVIEW_LINES)
         }.getOrDefault(emptyList())
 
-    private fun stripRtfToText(rtf: String): String {
-        val sb = StringBuilder()
-        var depth = 0
-        var skipDepth = Int.MAX_VALUE
-        var i = 0
-        val n = rtf.length
-        while (i < n && sb.length < 1024) {
-            when (val c = rtf[i]) {
-                '{' -> {
-                    depth++
-                    i++
-                }
-                '}' -> {
-                    if (depth <= skipDepth) skipDepth = Int.MAX_VALUE
-                    depth = (depth - 1).coerceAtLeast(0)
-                    i++
-                }
-                '\\' -> {
-                    i++
-                    if (i >= n) break
-                    val next = rtf[i]
-                    if (next == '\\' || next == '{' || next == '}') {
-                        if (depth < skipDepth) sb.append(next)
-                        i++
-                    } else if (next == '\'') {
-                        // Skip hex escape \'xx
-                        i = (i + 3).coerceAtMost(n)
-                    } else if (next == '*') {
-                        skipDepth = minOf(skipDepth, depth)
-                        i++
-                    } else {
-                        val wordStart = i
-                        while (i < n && rtf[i].isLetter()) i++
-                        val word = rtf.substring(wordStart, i)
-                        if (i < n && (rtf[i] == '-' || rtf[i].isDigit())) {
-                            if (rtf[i] == '-') i++
-                            while (i < n && rtf[i].isDigit()) i++
-                        }
-                        if (i < n && rtf[i] == ' ') i++
-                        if (word in RTF_SKIP_GROUPS) {
-                            skipDepth = minOf(skipDepth, depth)
-                        } else if (depth < skipDepth && (word == "par" || word == "line")) {
-                            sb.append('\n')
-                        } else if (depth < skipDepth && word == "tab") {
-                            sb.append(' ')
-                        }
-                    }
-                }
-                '\r', '\n' -> i++
-                else -> {
-                    if (depth < skipDepth && c >= ' ') sb.append(c)
-                    i++
-                }
-            }
-        }
-        return sb.toString()
-    }
-
-    private val RTF_SKIP_GROUPS = setOf(
-        "fonttbl", "colortbl", "stylesheet", "info", "pict", "header", "footer", "listtable"
-    )
-
     private fun extractXlsxPreviewRows(file: File): List<List<String>> =
         runCatching {
-            ZipFile(file).use { zip ->
-                val sheetEntry = zip.getEntry("xl/worksheets/sheet1.xml")
-                    ?: findFirstMatchingEntry(zip, "xl/worksheets/sheet", ".xml")
-                    ?: return@use emptyList()
-
-                // First pass: stream only the first MAX_TABLE_ROWS rows of sheet1.xml.
-                val rawRows = mutableListOf<List<Pair<String?, String>>>()
-                val neededSharedIndices = HashSet<Int>()
-
-                zip.getInputStream(sheetEntry).use { input ->
-                    val parser = newXmlParser(input)
-                    var event = parser.eventType
-                    var inRow = false
-                    var currentRow = mutableListOf<Pair<String?, String>>()
-                    var cellType: String? = null
-                    var cellValue = StringBuilder()
-                    var inCellValue = false
-                    var inInlineText = false
-
-                    while (event != XmlPullParser.END_DOCUMENT) {
-                        when (event) {
-                            XmlPullParser.START_TAG -> {
-                                when (parser.name) {
-                                    "row" -> {
-                                        inRow = true
-                                        currentRow = mutableListOf()
-                                    }
-                                    "c" -> if (inRow && currentRow.size < MAX_TABLE_COLS) {
-                                        cellType = parser.getAttributeValue(null, "t")
-                                        cellValue.setLength(0)
-                                    }
-                                    "v" -> if (inRow && currentRow.size < MAX_TABLE_COLS) {
-                                        inCellValue = true
-                                    }
-                                    "t" -> if (inRow && currentRow.size < MAX_TABLE_COLS && cellType == "inlineStr") {
-                                        inInlineText = true
-                                    }
-                                }
-                            }
-                            XmlPullParser.TEXT -> {
-                                if (inCellValue || inInlineText) {
-                                    cellValue.append(parser.text)
-                                }
-                            }
-                            XmlPullParser.END_TAG -> {
-                                when (parser.name) {
-                                    "v" -> inCellValue = false
-                                    "t" -> inInlineText = false
-                                    "c" -> if (inRow && currentRow.size < MAX_TABLE_COLS) {
-                                        val value = cellValue.toString().trim()
-                                        if (cellType == "s") {
-                                            value.toIntOrNull()?.let { neededSharedIndices += it }
-                                        }
-                                        currentRow += (cellType to value)
-                                        cellType = null
-                                    }
-                                    "row" -> {
-                                        inRow = false
-                                        if (currentRow.any { it.second.isNotEmpty() }) {
-                                            rawRows += currentRow
-                                            if (rawRows.size >= MAX_TABLE_ROWS) break
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        event = parser.next()
-                    }
-                }
-
-                if (rawRows.isEmpty()) return@use emptyList()
-
-                // Second pass: resolve only the needed shared string indices and stop early.
-                val sharedStrings = if (neededSharedIndices.isNotEmpty()) {
-                    loadNeededSharedStrings(zip, neededSharedIndices)
-                } else {
-                    emptyMap()
-                }
-
-                rawRows.map { row ->
-                    row.map { (type, value) ->
-                        if (type == "s") {
-                            value.toIntOrNull()?.let { sharedStrings[it] }.orEmpty()
-                        } else {
-                            value
-                        }
-                    }
-                }
-            }
+            DocumentParseSupport.readXlsxSheets(
+                file = file,
+                maxRowsPerSheet = MAX_TABLE_ROWS,
+                maxCols = MAX_TABLE_COLS,
+                firstSheetOnly = true
+            ).firstOrNull()?.rows.orEmpty()
         }.getOrDefault(emptyList())
-
-    private fun loadNeededSharedStrings(zip: ZipFile, needed: Set<Int>): Map<Int, String> {
-        val entry = zip.getEntry("xl/sharedStrings.xml") ?: return emptyMap()
-        val result = HashMap<Int, String>(needed.size)
-        val maxNeeded = needed.maxOrNull() ?: return emptyMap()
-        zip.getInputStream(entry).use { input ->
-            val parser = newXmlParser(input)
-            var event = parser.eventType
-            var index = 0
-            var inSi = false
-            var inT = false
-            val sb = StringBuilder()
-
-            while (event != XmlPullParser.END_DOCUMENT) {
-                when (event) {
-                    XmlPullParser.START_TAG -> when (parser.name) {
-                        "si" -> {
-                            inSi = true
-                            sb.setLength(0)
-                        }
-                        "t" -> if (inSi && index in needed) inT = true
-                    }
-                    XmlPullParser.TEXT -> if (inT) sb.append(parser.text)
-                    XmlPullParser.END_TAG -> when (parser.name) {
-                        "t" -> inT = false
-                        "si" -> {
-                            if (index in needed) {
-                                result[index] = sb.toString().trim()
-                                if (result.size >= needed.size) break
-                            }
-                            index++
-                            inSi = false
-                            if (index > maxNeeded) break
-                        }
-                    }
-                }
-                event = parser.next()
-            }
-        }
-        return result
-    }
 
     private fun extractOdsPreviewRows(file: File): List<List<String>> =
         runCatching {
-            ZipFile(file).use { zip ->
-                val entry = zip.getEntry("content.xml") ?: return@use emptyList()
-                val rows = mutableListOf<List<String>>()
-                zip.getInputStream(entry).use { input ->
-                    val parser = newXmlParser(input)
-                    var event = parser.eventType
-                    var inRow = false
-                    var inCell = false
-                    var inP = false
-                    var currentRow = mutableListOf<String>()
-                    val cellText = StringBuilder()
-
-                    while (event != XmlPullParser.END_DOCUMENT) {
-                        when (event) {
-                            XmlPullParser.START_TAG -> when (parser.name) {
-                                "table-row" -> {
-                                    inRow = true
-                                    currentRow = mutableListOf()
-                                }
-                                "table-cell" -> if (inRow && currentRow.size < MAX_TABLE_COLS) {
-                                    inCell = true
-                                    cellText.setLength(0)
-                                }
-                                "p" -> if (inCell) inP = true
-                            }
-                            XmlPullParser.TEXT -> if (inP) cellText.append(parser.text)
-                            XmlPullParser.END_TAG -> when (parser.name) {
-                                "p" -> inP = false
-                                "table-cell" -> if (inCell) {
-                                    inCell = false
-                                    currentRow += cellText.toString().trim()
-                                }
-                                "table-row" -> if (inRow) {
-                                    inRow = false
-                                    if (currentRow.any { it.isNotEmpty() }) {
-                                        rows += currentRow
-                                        if (rows.size >= MAX_TABLE_ROWS) break
-                                    }
-                                }
-                            }
-                        }
-                        event = parser.next()
-                    }
-                }
-                rows
-            }
+            DocumentParseSupport.readOdsSheets(
+                file = file,
+                maxRowsPerSheet = MAX_TABLE_ROWS,
+                maxCols = MAX_TABLE_COLS,
+                firstSheetOnly = true
+            ).firstOrNull()?.rows.orEmpty()
         }.getOrDefault(emptyList())
-
-    private fun parseParagraphTexts(
-        input: InputStream,
-        paragraphTag: String,
-        textTag: String,
-        maxLines: Int
-    ): List<String> {
-        val lines = mutableListOf<String>()
-        val parser = newXmlParser(input)
-        var event = parser.eventType
-        var inParagraph = false
-        var inText = false
-        val sb = StringBuilder()
-
-        while (event != XmlPullParser.END_DOCUMENT) {
-            when (event) {
-                XmlPullParser.START_TAG -> when (parser.name) {
-                    paragraphTag -> {
-                        inParagraph = true
-                        sb.setLength(0)
-                    }
-                    textTag -> if (inParagraph) inText = true
-                }
-                XmlPullParser.TEXT -> if (inText) sb.append(parser.text)
-                XmlPullParser.END_TAG -> when (parser.name) {
-                    textTag -> inText = false
-                    paragraphTag -> if (inParagraph) {
-                        inParagraph = false
-                        val line = sb.toString().replace(Regex("\\s+"), " ").trim()
-                        if (line.isNotEmpty()) {
-                            lines += line
-                            if (lines.size >= maxLines) break
-                        }
-                    }
-                }
-            }
-            event = parser.next()
-        }
-        return lines
-    }
-
-    private fun parseOdfParagraphTexts(input: InputStream, maxLines: Int): List<String> {
-        val lines = mutableListOf<String>()
-        val parser = newXmlParser(input)
-        var event = parser.eventType
-        var inBlock = false
-        val sb = StringBuilder()
-
-        while (event != XmlPullParser.END_DOCUMENT) {
-            when (event) {
-                XmlPullParser.START_TAG -> {
-                    if (parser.name == "p" || parser.name == "h") {
-                        inBlock = true
-                        sb.setLength(0)
-                    }
-                }
-                XmlPullParser.TEXT -> if (inBlock) sb.append(parser.text)
-                XmlPullParser.END_TAG -> {
-                    if ((parser.name == "p" || parser.name == "h") && inBlock) {
-                        inBlock = false
-                        val line = sb.toString().replace(Regex("\\s+"), " ").trim()
-                        if (line.isNotEmpty()) {
-                            lines += line
-                            if (lines.size >= maxLines) break
-                        }
-                    }
-                }
-            }
-            event = parser.next()
-        }
-        return lines
-    }
-
-    private fun findFirstMatchingEntry(zip: ZipFile, prefix: String, suffix: String): ZipEntry? {
-        var best: ZipEntry? = null
-        val entries = zip.entries()
-        while (entries.hasMoreElements()) {
-            val entry = entries.nextElement()
-            if (entry.isDirectory) continue
-            if (entry.name.startsWith(prefix) && entry.name.endsWith(suffix)) {
-                if (best == null || entry.name < best.name) {
-                    best = entry
-                }
-            }
-        }
-        return best
-    }
-
-    private fun newXmlParser(input: InputStream): XmlPullParser =
-        Xml.newPullParser().apply {
-            setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
-            setInput(input, null)
-        }
 
     private fun readLeadingBytes(file: File, maxBytes: Int): ByteArray {
         val buffer = ByteArray(maxBytes)

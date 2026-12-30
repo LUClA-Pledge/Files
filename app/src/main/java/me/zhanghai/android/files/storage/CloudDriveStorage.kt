@@ -1,8 +1,3 @@
-/*
- * Copyright (c) 2026 Hai Zhang <dreaming.in.code.zh@gmail.com>
- * All Rights Reserved.
- */
-
 package me.zhanghai.android.files.storage
 
 import android.content.Context
@@ -87,6 +82,10 @@ object CloudDriveStorageAuthenticator : CloudDriveAuthenticator {
             deviceId = storage.deviceId,
             deviceSign = storage.deviceSign
         )
+    }
+
+    fun removeCredentials(authority: CloudDriveAuthority) {
+        runtimeCredentials.remove(authority)
     }
 
     override fun updateCredentials(authority: CloudDriveAuthority, credentials: CloudCredentials) {

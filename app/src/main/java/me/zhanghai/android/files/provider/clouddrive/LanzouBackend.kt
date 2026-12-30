@@ -1,10 +1,6 @@
-/*
- * Copyright (c) 2026 Hai Zhang <dreaming.in.code.zh@gmail.com>
- * All Rights Reserved.
- */
-
 package me.zhanghai.android.files.provider.clouddrive
 
+import me.zhanghai.android.files.provider.common.BoundedTtlCache
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
@@ -35,7 +31,7 @@ internal class LanzouBackend(
         val effectiveCookie: String
     )
 
-    private val loginParamsCache = ConcurrentHashMap<String, LoginParams>()
+    private val loginParamsCache = BoundedTtlCache<String, LoginParams>(30L * 60_000L, maxEntries = 64)
     private val hostCookies = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
 
     override fun verifyAccount(credentials: CloudCredentials): Pair<CloudAccountInfo, CloudCredentials> {
@@ -444,7 +440,7 @@ internal class LanzouBackend(
 
     private fun fetchLoginParams(rawCookie: String, forceRefresh: Boolean = false): LoginParams {
         if (!forceRefresh) {
-            loginParamsCache[rawCookie]?.let { return it }
+            loginParamsCache.get(rawCookie)?.let { return it }
         }
         repeat(2) {
             val req = Request.Builder()
@@ -456,8 +452,7 @@ internal class LanzouBackend(
                 .get()
                 .build()
             val lp = httpClient.newCall(req).execute().use { resp ->
-                val setCookies = resp.headers("Set-Cookie")
-                val effectiveCookie = mergeCookies(rawCookie, setCookies)
+                val effectiveCookie = QuarkUcCookieUtil.mergeFromSetCookies(rawCookie, resp.headers("Set-Cookie"))
                 val html = resp.body.string()
                 val challenge = lanzouChallengeCookie(html)
                 if (challenge != null) {
@@ -470,7 +465,7 @@ internal class LanzouBackend(
             }
             if (lp != null) {
                 if (lp.uid.isNotBlank() && lp.vei.isNotBlank()) {
-                    loginParamsCache[rawCookie] = lp
+                    loginParamsCache.put(rawCookie, lp)
                 }
                 return lp
             }
@@ -480,32 +475,7 @@ internal class LanzouBackend(
 
     private fun buildEndpointUrl(baseUrl: String, params: LoginParams): String {
         if (params.uid.isBlank() || params.vei.isBlank()) return baseUrl
-        val uidEnc = URLEncoder.encode(params.uid, "UTF-8")
-        val veiEnc = URLEncoder.encode(params.vei, "UTF-8")
-        return "$baseUrl?uid=$uidEnc&vei=$veiEnc"
-    }
-
-    private fun mergeCookies(baseCookie: String, setCookies: List<String>): String {
-        if (setCookies.isEmpty()) return baseCookie
-        val map = LinkedHashMap<String, String>()
-        for (part in baseCookie.split(';')) {
-            val eq = part.indexOf('=')
-            if (eq > 0) {
-                val k = part.substring(0, eq).trim()
-                val v = part.substring(eq + 1).trim()
-                if (k.isNotEmpty()) map[k] = v
-            }
-        }
-        for (header in setCookies) {
-            val first = header.substringBefore(';').trim()
-            val eq = first.indexOf('=')
-            if (eq > 0) {
-                val k = first.substring(0, eq).trim()
-                val v = first.substring(eq + 1).trim()
-                if (k.isNotEmpty()) map[k] = v
-            }
-        }
-        return map.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        return "$baseUrl?uid=${URLEncoder.encode(params.uid, "UTF-8")}&vei=${URLEncoder.encode(params.vei, "UTF-8")}"
     }
 
     private fun getPageWithUrl(url: String, referer: String): Pair<String, String> {

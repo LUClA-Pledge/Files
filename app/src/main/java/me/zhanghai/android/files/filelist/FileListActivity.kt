@@ -27,6 +27,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java8.nio.file.Path
 import java8.nio.file.Paths
 import me.zhanghai.android.files.app.AppActivity
+import me.zhanghai.android.files.app.CrashReportActivity
+import me.zhanghai.android.files.app.CrashReporter
 import me.zhanghai.android.files.app.LocalNavigator
 import me.zhanghai.android.files.compat.DocumentsContractCompat
 import me.zhanghai.android.files.file.FileItem
@@ -82,6 +84,9 @@ class FileListActivity : AppActivity() {
             if (locatePath != null) {
                 val targetDir = locatePath.parent ?: viewModel.currentPath
                 controller.navigateToAndLocate(targetDir, locatePath)
+            }
+            CrashReporter.consumePendingCrashFile(this)?.let { crashFile ->
+                startActivity(CrashReportActivity.createIntent(this, crashFile.absolutePath, fromCrash = false))
             }
         }
     }

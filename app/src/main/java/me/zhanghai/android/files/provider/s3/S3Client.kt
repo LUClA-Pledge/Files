@@ -1,16 +1,14 @@
-/*
- * Copyright (c) 2026 Hai Zhang <dreaming.in.code.zh@gmail.com>
- * All Rights Reserved.
- */
-
 package me.zhanghai.android.files.provider.s3
 
 import android.util.Xml
 import java8.nio.channels.SeekableByteChannel
 import java8.nio.file.FileSystemException
 import java8.nio.file.NoSuchFileException
+import me.zhanghai.android.files.provider.common.BoundedTtlCache
+import me.zhanghai.android.files.provider.common.RangeReadOnlyByteChannel
+import me.zhanghai.android.files.provider.common.RangeStreamResponse
+import me.zhanghai.android.files.provider.common.RemoteHttpClients
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.xmlpull.v1.XmlPullParser
@@ -20,13 +18,10 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.io.StringReader
 import java.net.URLDecoder
-import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 
 internal object S3Client {
     @Volatile
@@ -35,36 +30,23 @@ internal object S3Client {
     private const val MULTIPART_CHUNK_SIZE = 8 * 1024 * 1024 // 8 MiB (above B2/S3 5 MiB minimum)
     private const val CACHE_TTL_MILLIS = 15_000L
 
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(120, TimeUnit.SECONDS)
-        .build()
+    private val httpClient get() = RemoteHttpClients.shared
 
-    private data class CachedEntry(val entry: S3ObjectEntry, val cachedAtMillis: Long)
-
-    private val statCache = ConcurrentHashMap<String, CachedEntry>()
+    private val statCache = BoundedTtlCache<String, S3ObjectEntry>(CACHE_TTL_MILLIS)
 
     private fun cacheKey(authority: S3Authority, objectKey: String): String =
         "${authority.normalizedEndpoint}|${authority.bucket}|$objectKey"
 
     private fun putCache(authority: S3Authority, entry: S3ObjectEntry) {
-        statCache[cacheKey(authority, entry.key.trimEnd('/'))] =
-            CachedEntry(entry, System.currentTimeMillis())
+        statCache.put(cacheKey(authority, entry.key.trimEnd('/')), entry)
     }
 
-    private fun getCached(authority: S3Authority, objectKey: String): S3ObjectEntry? {
-        val item = statCache[cacheKey(authority, objectKey.trimEnd('/'))] ?: return null
-        if (System.currentTimeMillis() - item.cachedAtMillis > CACHE_TTL_MILLIS) {
-            statCache.remove(cacheKey(authority, objectKey.trimEnd('/')))
-            return null
-        }
-        return item.entry
-    }
+    private fun getCached(authority: S3Authority, objectKey: String): S3ObjectEntry? =
+        statCache.get(cacheKey(authority, objectKey.trimEnd('/')))
 
     fun invalidateCache(authority: S3Authority) {
         val prefix = "${authority.normalizedEndpoint}|${authority.bucket}|"
-        statCache.keys.removeIf { it.startsWith(prefix) }
+        statCache.removeIfKey { it.startsWith(prefix) }
     }
 
     private fun requireAuth(authority: S3Authority): S3Authentication =
@@ -235,7 +217,15 @@ internal object S3Client {
     }
 
     @Throws(IOException::class)
-    fun openInputStream(authority: S3Authority, path: String, rangeHeader: String? = null): InputStream {
+    fun openInputStream(authority: S3Authority, path: String, rangeHeader: String? = null): InputStream =
+        openRangeStream(authority, path, rangeHeader).stream
+
+    @Throws(IOException::class)
+    private fun openRangeStream(
+        authority: S3Authority,
+        path: String,
+        rangeHeader: String?
+    ): RangeStreamResponse {
         val clean = path.trim('/')
         val auth = requireAuth(authority)
         val (host, encodedPath) = buildEndpointAndPath(authority, clean)
@@ -256,7 +246,7 @@ internal object S3Client {
             response.close()
             throw IOException("Empty response body for $path")
         }
-        return object : InputStream() {
+        val stream = object : InputStream() {
             private val delegate = body.byteStream()
             override fun read(): Int = delegate.read()
             override fun read(b: ByteArray, off: Int, len: Int): Int = delegate.read(b, off, len)
@@ -265,12 +255,15 @@ internal object S3Client {
                 response.close()
             }
         }
+        return RangeStreamResponse(stream, isPartialContent = response.code == 206)
     }
 
     @Throws(IOException::class)
     fun openReadOnlyByteChannel(authority: S3Authority, path: String): SeekableByteChannel {
         val info = stat(authority, path)
-        return S3ReadOnlyByteChannel(authority, path, info.size)
+        return RangeReadOnlyByteChannel(info.size) { range ->
+            openRangeStream(authority, path, range)
+        }
     }
 
     @Throws(IOException::class)
@@ -726,67 +719,6 @@ internal object S3Client {
                 )
                 httpClient.newCall(req).execute().close()
             }
-        }
-    }
-
-    /**
-     * Read-only seekable channel over HTTP Range requests with a 512 KiB read-ahead buffer so
-     * FUSE/FileProvider small reads (4-64 KiB) do not trigger hundreds of serial HTTP requests.
-     */
-    private class S3ReadOnlyByteChannel(
-        private val authority: S3Authority,
-        private val path: String,
-        private val totalSize: Long
-    ) : SeekableByteChannel {
-        private var pos = 0L
-        private var open = true
-        private var cacheStart = -1L
-        private var cacheBytes = ByteArray(0)
-
-        override fun isOpen(): Boolean = open
-
-        override fun close() {
-            open = false
-            cacheBytes = ByteArray(0)
-        }
-
-        override fun read(dst: ByteBuffer): Int {
-            if (!open) throw IOException("Channel closed")
-            if (pos >= totalSize) return -1
-            val want = minOf(dst.remaining().toLong(), totalSize - pos).toInt()
-            if (want <= 0) return 0
-
-            val cacheEnd = cacheStart + cacheBytes.size
-            if (cacheStart < 0 || pos < cacheStart || pos >= cacheEnd) {
-                val fetchSize = minOf(maxOf(want.toLong(), READ_AHEAD_SIZE), totalSize - pos)
-                val end = pos + fetchSize - 1
-                val fetched = openInputStream(authority, path, "bytes=$pos-$end").use { it.readBytes() }
-                if (fetched.isEmpty()) return -1
-                cacheStart = pos
-                cacheBytes = fetched
-            }
-
-            val offsetInCache = (pos - cacheStart).toInt()
-            val available = cacheBytes.size - offsetInCache
-            val toCopy = minOf(want, available)
-            if (toCopy <= 0) return -1
-            dst.put(cacheBytes, offsetInCache, toCopy)
-            pos += toCopy
-            return toCopy
-        }
-
-        override fun write(src: ByteBuffer): Int = throw UnsupportedOperationException()
-        override fun position(): Long = pos
-        override fun position(newPosition: Long): SeekableByteChannel {
-            require(newPosition >= 0)
-            pos = newPosition
-            return this
-        }
-        override fun size(): Long = totalSize
-        override fun truncate(size: Long): SeekableByteChannel = throw UnsupportedOperationException()
-
-        private companion object {
-            const val READ_AHEAD_SIZE = 512L * 1024L
         }
     }
 }

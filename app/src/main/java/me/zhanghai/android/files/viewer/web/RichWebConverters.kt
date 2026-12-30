@@ -1,9 +1,6 @@
-/*
- * Copyright (c) 2026 Hai Zhang <dreaming.in.code.zh@gmail.com>
- * All Rights Reserved.
- */
-
 package me.zhanghai.android.files.viewer.web
+
+import me.zhanghai.android.files.viewer.common.DocumentParseSupport
 
 import android.util.Base64
 import org.json.JSONArray
@@ -472,8 +469,4 @@ private fun formatBytesShort(bytes: Int): String = when {
     else -> "$bytes B"
 }
 
-private fun escapeHtml(text: String): String =
-    text.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\"", "&quot;")
+private fun escapeHtml(text: String): String = DocumentParseSupport.escapeHtml(text)
