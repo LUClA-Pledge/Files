@@ -67,6 +67,8 @@ import me.zhanghai.android.files.R
 import me.zhanghai.android.files.compat.getDescriptionCompat
 import me.zhanghai.android.files.compat.isPrimaryCompat
 import me.zhanghai.android.files.compat.pathCompat
+import me.zhanghai.android.files.navigation.SidebarEntries
+import me.zhanghai.android.files.navigation.SidebarEntry
 import me.zhanghai.android.files.provider.common.createDirectory
 import me.zhanghai.android.files.provider.common.newDirectoryStream
 import me.zhanghai.android.files.settings.Settings
@@ -96,7 +98,12 @@ fun TransferToStorageDialog(
     onDismissRequest: () -> Unit
 ) {
     val context = LocalContext.current
-    val storages by Settings.STORAGES.flow.collectAsState()
+    val sidebarEntries by SidebarEntries.flow.collectAsState()
+    val storages = remember(sidebarEntries) {
+        sidebarEntries.mapNotNull { entry ->
+            (entry as? SidebarEntry.StorageEntry)?.takeIf { it.isShown }?.storage
+        }
+    }
     val bookmarks by Settings.BOOKMARK_DIRECTORIES.flow.collectAsState()
     val volumes = remember {
         if (Environment::class.supportsExternalStorageManager()) {
