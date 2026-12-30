@@ -8,7 +8,7 @@
 
 [![Release](https://img.shields.io/github/v/release/LUClA-Pledge/Files?style=flat-square&label=Release&color=4C8BF5)](https://github.com/LUClA-Pledge/Files/releases)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/LUClA-Pledge/Files/releases)
-[![APK](https://img.shields.io/badge/APK-~16%20MB-00BFA5?style=flat-square)](https://github.com/LUClA-Pledge/Files/releases)
+[![APK](https://img.shields.io/badge/APK-~9.5%20MB-00BFA5?style=flat-square)](https://github.com/LUClA-Pledge/Files/releases)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](./LICENSE)
 
 </div>
@@ -19,7 +19,7 @@
 
 我一直很喜欢原版 **质感文件（Material Files）** 的手感，界面干净、没广告、反应也快。但当主力文件管理器用时还是觉得太素了，比如没有常用分类、多标签切换，很多常见文件也得跳去别的 App 打开。后来找到了 **VFiles**，日常用顺手了很多，不过平时免不了要挂几个国内网盘，偶尔还会遇到老版 Office、电子发票、思维导图或者 Kindle 电子书，还是差了一点。
 
-所以干脆基于 VFiles 自己改了一版。底子还是原来那个干净轻量的质感文件，安装包也压在 **16 MB** 左右，只是把平时用得上的网盘直连和文件预览都补齐了，装这一个基本就够用。
+所以干脆基于 VFiles 自己改了一版。底子还是原来那个干净轻量的质感文件，arm64-v8a 安装包压在 **9.5 MB** 左右，只是把平时用得上的网盘直连和文件预览都补齐了，装这一个基本就够用。
 
 ---
 

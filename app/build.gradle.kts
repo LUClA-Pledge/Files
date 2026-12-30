@@ -54,6 +54,9 @@ android {
                 arguments += "-DANDROID_STL=none"
             }
         }
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
     }
     buildFeatures {
         aidl = true

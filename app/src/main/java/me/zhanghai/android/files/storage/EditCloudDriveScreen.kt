@@ -10,9 +10,13 @@ import android.graphics.Bitmap
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.net.URLDecoder
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -859,6 +863,8 @@ private fun CloudDriveWebLoginDialog(
                         settings.domStorageEnabled = true
                         settings.useWideViewPort = true
                         settings.loadWithOverviewMode = true
+                        settings.builtInZoomControls = true
+                        settings.displayZoomControls = false
                         settings.userAgentString = desktopUa
                         CookieManager.getInstance().setAcceptCookie(true)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -880,6 +886,26 @@ private fun CloudDriveWebLoginDialog(
                             )
                         }
                         webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): WebResourceResponse? {
+                                if (driveType == CloudDriveType.GUANGYA && request != null &&
+                                    request.isForMainFrame &&
+                                    request.method.equals("GET", ignoreCase = true)
+                                ) {
+                                    val urlStr = request.url?.toString().orEmpty()
+                                    if (urlStr.startsWith("https://www.guangyapan.com") &&
+                                        !urlStr.contains("/static/")
+                                    ) {
+                                        interceptGuangYaMainDocument(urlStr, desktopUa)?.let {
+                                            return it
+                                        }
+                                    }
+                                }
+                                return super.shouldInterceptRequest(view, request)
+                            }
+
                             override fun shouldOverrideUrlLoading(
                                 view: WebView?,
                                 request: WebResourceRequest?
@@ -911,3 +937,82 @@ private fun CloudDriveWebLoginDialog(
         }
     }
 }
+
+private val VIEWPORT_META_REGEX = Regex(
+    """<meta\b[^>]*name=["']viewport["'][^>]*>""",
+    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+)
+
+private val HEAD_OPEN_REGEX = Regex("""<head\b[^>]*>""", RegexOption.IGNORE_CASE)
+
+private const val DESKTOP_SPOOF_SCRIPT = """
+(function() {
+  try {
+    Object.defineProperty(navigator, 'platform', { get: function() { return 'Win32'; }, configurable: true });
+    Object.defineProperty(navigator, 'maxTouchPoints', { get: function() { return 0; }, configurable: true });
+    Object.defineProperty(navigator, 'userAgentData', {
+      get: function() {
+        return {
+          brands: [
+            { brand: 'Chromium', version: '131' },
+            { brand: 'Google Chrome', version: '131' },
+            { brand: 'Not_A Brand', version: '24' }
+          ],
+          mobile: false,
+          platform: 'Windows',
+          getHighEntropyValues: function() {
+            return Promise.resolve({ platform: 'Windows', mobile: false });
+          }
+        };
+      },
+      configurable: true
+    });
+  } catch (e) {}
+})();
+"""
+
+private fun interceptGuangYaMainDocument(url: String, desktopUa: String): WebResourceResponse? =
+    runCatching {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", desktopUa)
+            setRequestProperty("Sec-CH-UA-Mobile", "?0")
+            setRequestProperty("Sec-CH-UA-Platform", "\"Windows\"")
+            CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let {
+                setRequestProperty("Cookie", it)
+            }
+        }
+        val contentType = conn.contentType.orEmpty()
+        if (conn.responseCode !in 200..299 || !contentType.contains("text/html", ignoreCase = true)) {
+            conn.disconnect()
+            return null
+        }
+        val html = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        conn.disconnect()
+        val pcViewport =
+            """<meta name="viewport" content="width=1280, initial-scale=0.32, maximum-scale=3.0, user-scalable=yes">"""
+        var patched = if (VIEWPORT_META_REGEX.containsMatchIn(html)) {
+            VIEWPORT_META_REGEX.replace(html, pcViewport)
+        } else {
+            html
+        }
+        val injectedScript = "<script>$DESKTOP_SPOOF_SCRIPT\n$GUANGYA_HOOK_JS</script>"
+        val headMatch = HEAD_OPEN_REGEX.find(patched)
+        patched = if (headMatch != null) {
+            buildString(patched.length + injectedScript.length) {
+                append(patched, 0, headMatch.range.last + 1)
+                append(injectedScript)
+                append(patched, headMatch.range.last + 1, patched.length)
+            }
+        } else {
+            "$injectedScript$patched"
+        }
+        WebResourceResponse(
+            "text/html",
+            "UTF-8",
+            ByteArrayInputStream(patched.toByteArray(Charsets.UTF_8))
+        )
+    }.getOrNull()
