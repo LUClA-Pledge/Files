@@ -29,6 +29,10 @@ private const val MAX_CONSECUTIVE_FAILURES = 4
 private const val MAX_TOTAL_RETRIES = 20
 private const val CHANNEL_BUFFER_SIZE = 256 * 1024
 
+internal interface AbortableOutputStream {
+    fun abort()
+}
+
 internal object ForeignCopyMove {
     @Throws(IOException::class)
     fun copy(source: Path, target: Path, vararg options: CopyOption) {
@@ -53,7 +57,8 @@ internal object ForeignCopyMove {
             sourceAttributes.isRegularFile -> {
                 val sourceSize = sourceAttributes.size()
                 val shouldTryResumable = sourceSize >= RESUMABLE_THRESHOLD_BYTES &&
-                    !source.fileSystem.provider().scheme.equals("archive", ignoreCase = true)
+                    !source.fileSystem.provider().scheme.equals("archive", ignoreCase = true) &&
+                    !target.fileSystem.provider().scheme.equals("clouddrive", ignoreCase = true)
                 val resumableCompleted = if (shouldTryResumable) {
                     tryCopyRegularFileResumable(source, target, sourceSize, copyOptions)
                 } else {
@@ -323,6 +328,9 @@ internal object ForeignCopyMove {
                         )
                         successful = true
                     } finally {
+                        if (!successful) {
+                            (outputStream as? AbortableOutputStream)?.abort()
+                        }
                         try {
                             outputStream.close()
                         } finally {

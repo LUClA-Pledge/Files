@@ -20,10 +20,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.math.BigInteger
+import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -296,7 +299,6 @@ internal class AliyunDriveBackend(
         }
         val (driveId, parentFileId) = decodeNodeId(parentId)
         val fileSize = localFile.length()
-        val sha1Hex = CloudDriveUploadHelpers.sha1Hex(localFile).uppercase()
         val partSize = 10L * 1024L * 1024L
         val partCount = maxOf(1, ((fileSize + partSize - 1L) / partSize).toInt())
         val partInfoList = JSONArray().apply {
@@ -304,19 +306,82 @@ internal class AliyunDriveBackend(
                 put(JSONObject().put("part_number", i))
             }
         }
-        val createBody = JSONObject()
-            .put("drive_id", driveId)
-            .put("parent_file_id", parentFileId)
-            .put("name", fileName)
-            .put("type", "file")
-            .put("check_name_mode", "auto_rename")
-            .put("size", fileSize)
-            .put("part_info_list", partInfoList)
-            .put("content_hash", sha1Hex)
-            .put("content_hash_name", "sha1")
-            .toString()
 
-        val createJson = executeApi(authority, credentials, CREATE_FILE_URL, createBody)
+        var createJson: JSONObject = if (fileSize > 0L) {
+            val preHashHex = preHashSha1Hex(localFile)
+            val preRes = executeApiWithBody(
+                authority = authority,
+                credentials = credentials,
+                url = CREATE_FILE_URL,
+                extraAllowedCodes = setOf("PreHashMatched")
+            ) {
+                JSONObject()
+                    .put("drive_id", driveId)
+                    .put("parent_file_id", parentFileId)
+                    .put("name", fileName)
+                    .put("type", "file")
+                    .put("check_name_mode", "auto_rename")
+                    .put("size", fileSize)
+                    .put("part_info_list", partInfoList)
+                    .put("pre_hash", preHashHex)
+                    .toString()
+            }
+            if (preRes.optString("code") == "PreHashMatched") {
+                val sha1Hex = CloudDriveUploadHelpers.sha1Hex(localFile)
+                runCatching {
+                    executeApiWithBody(
+                        authority = authority,
+                        credentials = credentials,
+                        url = CREATE_FILE_URL
+                    ) { activeCreds ->
+                        JSONObject()
+                            .put("drive_id", driveId)
+                            .put("parent_file_id", parentFileId)
+                            .put("name", fileName)
+                            .put("type", "file")
+                            .put("check_name_mode", "auto_rename")
+                            .put("size", fileSize)
+                            .put("part_info_list", partInfoList)
+                            .put("content_hash", sha1Hex)
+                            .put("content_hash_name", "sha1")
+                            .put("proof_code", computeProofCode(localFile, activeCreds.token))
+                            .put("proof_version", "v1")
+                            .toString()
+                    }
+                }.getOrElse {
+                    executeApiWithBody(authority, credentials, CREATE_FILE_URL) {
+                        JSONObject()
+                            .put("drive_id", driveId)
+                            .put("parent_file_id", parentFileId)
+                            .put("name", fileName)
+                            .put("type", "file")
+                            .put("check_name_mode", "auto_rename")
+                            .put("size", fileSize)
+                            .put("part_info_list", partInfoList)
+                            .put("content_hash_name", "none")
+                            .put("proof_version", "v1")
+                            .toString()
+                    }
+                }
+            } else {
+                preRes
+            }
+        } else {
+            executeApiWithBody(authority, credentials, CREATE_FILE_URL) {
+                JSONObject()
+                    .put("drive_id", driveId)
+                    .put("parent_file_id", parentFileId)
+                    .put("name", fileName)
+                    .put("type", "file")
+                    .put("check_name_mode", "auto_rename")
+                    .put("size", fileSize)
+                    .put("part_info_list", partInfoList)
+                    .put("content_hash_name", "none")
+                    .put("proof_version", "v1")
+                    .toString()
+            }
+        }
+
         if (createJson.optBoolean("rapid_upload")) {
             return
         }
@@ -358,7 +423,6 @@ internal class AliyunDriveBackend(
         for (attempt in 0..2) {
             val req = Request.Builder()
                 .url(uploadUrl)
-                .header("Referer", WEB_REFERER)
                 .header("User-Agent", WEB_UA)
                 .put(CloudDriveUploadHelpers.fileSliceRequestBody(localFile, start, len, null))
                 .build()
@@ -418,11 +482,20 @@ internal class AliyunDriveBackend(
         credentials: CloudCredentials,
         url: String,
         body: String
+    ): JSONObject = executeApiWithBody(authority, credentials, url) { body }
+
+    private fun executeApiWithBody(
+        authority: CloudDriveAuthority,
+        credentials: CloudCredentials,
+        url: String,
+        extraAllowedCodes: Set<String> = emptySet(),
+        bodyProvider: (CloudCredentials) -> String
     ): JSONObject {
         var active = normalizeCredentials(credentials)
         var useHttp1 = false
         for (attempt in 0..2) {
             val session = ensureSession(authority, active)
+            val body = bodyProvider(active)
             val req = buildApiRequest(url, body, active, session).build()
             val client = if (useHttp1) http1Client else httpClient
             val (code, text) = try {
@@ -442,6 +515,9 @@ internal class AliyunDriveBackend(
                 JSONObject()
             }
             val errCode = json.optString("code")
+            if (errCode.isNotBlank() && errCode in extraAllowedCodes) {
+                return json
+            }
             if ((code == 401 || isTokenError(json)) && attempt == 0 && active.refreshToken.isNotBlank()) {
                 val refreshed = refreshToken(active)
                 if (refreshed != null) {
@@ -659,5 +735,37 @@ internal class AliyunDriveBackend(
         )
         private val SECP256K1_G = SECP256K1_PARAMS.g
         private val SECP256K1_N = SECP256K1_PARAMS.n
+
+        internal fun preHashSha1Hex(localFile: File): String {
+            val len = minOf(1024L, localFile.length()).toInt()
+            if (len <= 0) return ""
+            val buf = ByteArray(len)
+            RandomAccessFile(localFile, "r").use { raf ->
+                raf.readFully(buf)
+            }
+            return MessageDigest.getInstance("SHA-1")
+                .digest(buf)
+                .joinToString("") { "%02x".format(it) }
+        }
+
+        internal fun computeProofCode(localFile: File, accessToken: String): String {
+            val fileSize = localFile.length()
+            if (fileSize <= 0L) return ""
+            val cleanToken = Pan123Backend.normalizeBearerToken(accessToken)
+            val md5Hex = MessageDigest.getInstance("MD5")
+                .digest(cleanToken.toByteArray(StandardCharsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+            val offset = BigInteger(md5Hex.substring(0, 16), 16)
+                .mod(BigInteger.valueOf(fileSize))
+                .toLong()
+            val len = minOf(8L, fileSize - offset).toInt()
+            if (len <= 0) return ""
+            val buf = ByteArray(len)
+            RandomAccessFile(localFile, "r").use { raf ->
+                raf.seek(offset)
+                raf.readFully(buf)
+            }
+            return Base64.getEncoder().encodeToString(buf)
+        }
     }
 }

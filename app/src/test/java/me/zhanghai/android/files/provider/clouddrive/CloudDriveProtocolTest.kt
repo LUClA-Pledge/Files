@@ -14,6 +14,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.math.BigInteger
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -186,5 +187,54 @@ class CloudDriveProtocolTest {
 
         val offsetJson = JSONObject().put("updatedAt", "2026-12-30T16:40:00+08:00")
         assertEquals(Instant.parse("2026-12-30T08:40:00Z"), GuangYaBackend.extractModifiedInstant(offsetJson))
+    }
+
+    @Test
+    fun lanzouExtractUidAndVei() {
+        val html = """
+            url:'/doupload.php?uid=4133097',
+            data:{ 'vei':'B1UHVFBWVQgFB1JWAFo=' }
+        """.trimIndent()
+        val (uid, vei) = LanzouBackend.extractUidAndVei(html)
+        assertEquals("4133097", uid)
+        assertEquals("B1UHVFBWVQgFB1JWAFo=", vei)
+    }
+
+    @Test
+    fun aliyunProofCodeCalculation() {
+        val temp = File.createTempFile("aliyun_proof_test_", ".bin")
+        try {
+            temp.writeBytes(ByteArray(0))
+            assertEquals("", AliyunDriveBackend.computeProofCode(temp, "tok"))
+
+            val content = "0123456789abcdefghijklmnopqrstuvwxyz".toByteArray(StandardCharsets.UTF_8)
+            temp.writeBytes(content)
+            val token = "Bearer test_access_token_123"
+            val clean = "test_access_token_123"
+            val md5Hex = MessageDigest.getInstance("MD5")
+                .digest(clean.toByteArray(StandardCharsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+            val offset = BigInteger(md5Hex.substring(0, 16), 16)
+                .mod(BigInteger.valueOf(content.size.toLong()))
+                .toInt()
+            val expectedSlice = content.copyOfRange(offset, minOf(offset + 8, content.size))
+            val expectedProof = Base64.getEncoder().encodeToString(expectedSlice)
+            assertEquals(expectedProof, AliyunDriveBackend.computeProofCode(temp, token))
+        } finally {
+            temp.delete()
+        }
+    }
+
+    @Test
+    fun lanzouAcwScV2AndTimeParsing() {
+        val acw = LanzouBackend.acwScV2("0123456789abcdef0123456789abcdef01234567")
+        assertEquals(40, acw.length)
+        assertTrue(acw.matches(Regex("[0-9a-f]{40}")))
+        assertEquals(acw, LanzouBackend.acwScV2("0123456789abcdef0123456789abcdef01234567"))
+
+        val now = Instant.parse("2026-12-30T10:00:00Z")
+        assertEquals(now.minusSeconds(300), LanzouBackend.parseLanzouTime("5 分钟前", now))
+        assertTrue(LanzouBackend.parseLanzouTime("2026-12-30").isAfter(Instant.EPOCH))
+        assertTrue(LanzouBackend.parseLanzouTime("昨天 12:30").isAfter(Instant.EPOCH))
     }
 }

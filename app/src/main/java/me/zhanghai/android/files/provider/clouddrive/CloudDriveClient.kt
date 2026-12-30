@@ -9,6 +9,7 @@ import java8.nio.channels.SeekableByteChannel
 import java8.nio.file.FileSystemException
 import java8.nio.file.NoSuchFileException
 import me.zhanghai.android.files.app.application
+import me.zhanghai.android.files.provider.common.AbortableOutputStream
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -345,9 +346,15 @@ internal object CloudDriveClient {
         private val existingTargetPath: String?,
         private val fileName: String,
         private val tempFile: File
-    ) : OutputStream() {
+    ) : OutputStream(), AbortableOutputStream {
         private val fileOut = FileOutputStream(tempFile)
         private var closed = false
+        @Volatile
+        private var aborted = false
+
+        override fun abort() {
+            aborted = true
+        }
 
         override fun write(b: Int) {
             fileOut.write(b)
@@ -366,6 +373,7 @@ internal object CloudDriveClient {
             closed = true
             try {
                 fileOut.close()
+                if (aborted) return
                 existingTargetPath?.let { targetPath ->
                     runCatching { delete(authority, targetPath) }
                 }

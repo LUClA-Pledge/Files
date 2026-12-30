@@ -49,6 +49,15 @@ internal class TianyiBackend(
     private val sessionKeyCache = ConcurrentHashMap<String, String>()
     private val accessTokenCache = ConcurrentHashMap<String, String>()
 
+    private data class CachedRsaKey(
+        val pubKey: String,
+        val pkId: String,
+        val expireMillis: Long
+    )
+
+    @Volatile
+    private var cachedRsaKey: CachedRsaKey? = null
+
     override fun verifyAccount(credentials: CloudCredentials): Pair<CloudAccountInfo, CloudCredentials> {
         val cookie = normalizeCookie(credentials.token)
         if (cookie.isBlank()) throw IOException("Tianyi Cloud Cookie is empty")
@@ -689,12 +698,20 @@ internal class TianyiBackend(
     }
 
     private fun fetchRsaKey(credentials: CloudCredentials): Pair<String, String> {
-        val json = getJson(GENERATE_RSA_KEY_URL, credentials)
+        val now = System.currentTimeMillis()
+        cachedRsaKey?.let { cached ->
+            if (cached.expireMillis > now + 60_000L) {
+                return cached.pubKey to cached.pkId
+            }
+        }
+        val json = getJson("$GENERATE_RSA_KEY_URL?noCache=$now", credentials)
         val pubKey = json.optString("pubKey")
         val pkId = json.optString("pkId")
         if (pubKey.isBlank() || pkId.isBlank()) {
             throw IOException("Tianyi RSA public key missing")
         }
+        val expire = json.optLong("expire", 0L).takeIf { it > now } ?: (now + 300_000L)
+        cachedRsaKey = CachedRsaKey(pubKey, pkId, expire)
         return pubKey to pkId
     }
 
