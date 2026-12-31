@@ -1050,6 +1050,14 @@
     <string name="category_sort_size">Largest first</string>
     <string name="category_sort_name">Name (A–Z)</string>
     <string name="category_locate_folder">Locate in folder</string>
+    <string name="category_doc_all">All</string>
+    <string name="category_doc_pdf">PDF</string>
+    <string name="category_doc_word">Word</string>
+    <string name="category_doc_excel">Excel</string>
+    <string name="category_doc_ppt">PPT</string>
+    <string name="category_doc_ebook">eBooks</string>
+    <string name="category_doc_text">Text</string>
+    <string name="category_doc_data_log">Config &amp; Logs</string>
 
     <string name="storage_presets_label">Quick presets</string>
     <string name="storage_webdav_preset_jianguoyun">Jianguoyun</string>

@@ -64,6 +64,7 @@ fun AppScaffold(
     title: String,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
+    titleContent: (@Composable () -> Unit)? = null,
     navigationIcon: @Composable () -> Unit = { NavigateUpButton() },
     actions: @Composable RowScope.() -> Unit = {},
     floatingActionButton: @Composable () -> Unit = {},
@@ -76,6 +77,7 @@ fun AppScaffold(
             AppTopAppBar(
                 title = title,
                 subtitle = subtitle,
+                titleContent = titleContent,
                 navigationIcon = navigationIcon,
                 actions = actions,
                 scrollBehavior = scrollBehavior
@@ -168,6 +170,7 @@ fun AppTopAppBar(
     title: String,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
+    titleContent: (@Composable () -> Unit)? = null,
     navigationIcon: @Composable () -> Unit = { NavigateUpButton() },
     actions: @Composable RowScope.() -> Unit = {},
     colors: TopAppBarColors = appTopAppBarColors(),
@@ -175,7 +178,9 @@ fun AppTopAppBar(
 ) {
     TopAppBar(
         title = {
-            if (subtitle != null) {
+            if (titleContent != null) {
+                titleContent()
+            } else if (subtitle != null) {
                 Column {
                     Text(text = title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(

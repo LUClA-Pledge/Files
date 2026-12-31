@@ -10,14 +10,19 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.annotation.WorkerThread
 import androidx.core.database.getStringOrNull
+import java8.nio.file.Files
 import java8.nio.file.Path
 import java8.nio.file.Paths
+import java8.nio.file.attribute.BasicFileAttributes
 import me.zhanghai.android.files.app.application
 import me.zhanghai.android.files.coil.DocumentAndBundleThumbnailHelper
 import me.zhanghai.android.files.file.MimeType
 import me.zhanghai.android.files.file.asMimeTypeOrNull
 import me.zhanghai.android.files.file.guessFromPath
 import me.zhanghai.android.files.file.isApk
+import me.zhanghai.android.files.provider.root.RootStrategy
+import me.zhanghai.android.files.provider.root.isRunningAsRoot
+import me.zhanghai.android.files.settings.Settings
 import me.zhanghai.android.files.util.MediaStoreLibrary
 import java.io.File
 import java.io.FileInputStream
@@ -41,32 +46,31 @@ data class CategoryFileItem(
  * is instantaneous and updates automatically when MediaStore changes.
  */
 object FileCategoryLibraries {
-    private val libraries: Map<FileCategory, MediaStoreLibrary<List<CategoryFileItem>>> =
-        FileCategory.entries.associateWith { category ->
-            object : MediaStoreLibrary<List<CategoryFileItem>>(
-                uris = { listOf(MediaStoreCategory.filesUri) },
-                load = { MediaStoreCategory.load(application, category) },
-                onAccessDenied = { emptyList() }
-            ) {}
-        }
+    private fun create(category: FileCategory, docSub: DocumentSubCategory = DocumentSubCategory.ALL) =
+        object : MediaStoreLibrary<List<CategoryFileItem>>(
+            uris = { listOf(MediaStoreCategory.filesUri) },
+            load = { MediaStoreCategory.load(application, category, docSub) },
+            onAccessDenied = { emptyList() }
+        ) {}
 
-    operator fun get(category: FileCategory): MediaStoreLibrary<List<CategoryFileItem>> =
-        libraries.getValue(category)
+    private val libraries = FileCategory.entries.associateWith { create(it) }
+    private val documentLibraries = DocumentSubCategory.entries.associateWith { create(FileCategory.DOCUMENTS, it) }
+
+    operator fun get(category: FileCategory) = libraries.getValue(category)
+    fun documents(subCategory: DocumentSubCategory) = documentLibraries.getValue(subCategory)
 }
 
 /**
- * Fast SQL-filtered MediaStore queries for global file categories (no per-row File.exists()
- * disk stat calls, so even 1 TB devices with hundreds of thousands of files open in tens of ms).
+ * Fast SQL-filtered MediaStore queries for global file categories, with a lightweight filesystem
+ * supplement for documents so files in .nomedia folders or not yet indexed by MediaStore (such as
+ * freshly downloaded PDFs) are never missed.
  */
 object MediaStoreCategory {
     private const val RECENT_LIMIT = 300
     private const val CATEGORY_LIMIT = 2000
-
-    private val DOCUMENT_EXTENSIONS = listOf(
-        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
-        "txt", "md", "markdown", "csv", "tsv", "epub", "rtf",
-        "odt", "ods", "odp", "json", "xml", "yaml", "yml", "log"
-    )
+    private const val DOCUMENT_LIMIT = 10000
+    private const val MAX_FALLBACK_SCAN_DEPTH = 10
+    private const val MAX_FALLBACK_SCAN_DIRS = 3000
 
     private val APK_EXTENSIONS = listOf("apk", "apks", "xapk", "apkm")
 
@@ -133,6 +137,24 @@ object MediaStoreCategory {
         "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst", "cbz", "cbr", "cab", "iso"
     )
 
+    private val APP_RECEIVED_SUBDIRS = listOf(
+        "Android/data/com.tencent.mobileqq/Tencent/QQfile_recv",
+        "Android/data/com.tencent.tim/Tencent/TIMfile_recv",
+        "Android/data/com.tencent.mm/MicroMsg/Download"
+    )
+
+    private fun matchApkFile(displayName: String, rawPath: String, verifyVariantContent: Boolean): Pair<MimeType, Boolean>? {
+        val ext = displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext == "apk") return MimeType.APK to false
+        if (DocumentAndBundleThumbnailHelper.isSplitApkBundle(ext)) {
+            return MimeType.guessFromPath(rawPath) to true
+        }
+        val variantKind = classifyApkVariant(displayName) ?: return null
+        val isBundle = variantKind == ApkVariantKind.BUNDLE
+        if (verifyVariantContent && !isValidApkVariantFile(rawPath, isBundle)) return null
+        return (if (isBundle) MimeType.guessFromPath(rawPath) else MimeType.APK) to isBundle
+    }
+
     val filesUri: Uri
         get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -142,7 +164,11 @@ object MediaStoreCategory {
 
     @Suppress("DEPRECATION")
     @WorkerThread
-    fun load(context: Context, category: FileCategory): List<CategoryFileItem> {
+    fun load(
+        context: Context,
+        category: FileCategory,
+        documentSubCategory: DocumentSubCategory = DocumentSubCategory.ALL
+    ): List<CategoryFileItem> {
         val uri = filesUri
         val projection = arrayOf(
             MediaStore.MediaColumns._ID,
@@ -161,10 +187,16 @@ object MediaStoreCategory {
         val (selection, limit) = when (category) {
             FileCategory.RECENT -> baseFilter to RECENT_LIMIT
             FileCategory.DOCUMENTS -> {
-                val extSql = DOCUMENT_EXTENSIONS.joinToString(" OR ") {
-                    "${MediaStore.MediaColumns.DATA} LIKE '%.$it'"
+                val conditions = buildList {
+                    for (ext in documentSubCategory.extensions) {
+                        add("${MediaStore.MediaColumns.DATA} LIKE '%.$ext'")
+                    }
+                    for (mime in documentSubCategory.mimeTypes) {
+                        add("${MediaStore.MediaColumns.MIME_TYPE} = '$mime'")
+                    }
                 }
-                "$baseFilter AND ($extSql)" to CATEGORY_LIMIT
+                val extSql = conditions.joinToString(" OR ")
+                "$baseFilter AND ($extSql)" to DOCUMENT_LIMIT
             }
             FileCategory.APKS -> {
                 val extSql = APK_EXTENSIONS.joinToString(" OR ") {
@@ -182,22 +214,32 @@ object MediaStoreCategory {
             }
         }
 
-        val cursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val queryArgs = Bundle().apply {
-                putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
-                putStringArray(
-                    ContentResolver.QUERY_ARG_SORT_COLUMNS,
-                    arrayOf(MediaStore.MediaColumns.DATE_MODIFIED)
-                )
-                putInt(
-                    ContentResolver.QUERY_ARG_SORT_DIRECTION,
-                    ContentResolver.QUERY_SORT_DIRECTION_DESCENDING
-                )
-                putInt(ContentResolver.QUERY_ARG_LIMIT, limit)
-            }
-            try {
-                context.contentResolver.query(uri, projection, queryArgs, null)
-            } catch (_: Exception) {
+        val cursor = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val queryArgs = Bundle().apply {
+                    putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
+                    putStringArray(
+                        ContentResolver.QUERY_ARG_SORT_COLUMNS,
+                        arrayOf(MediaStore.MediaColumns.DATE_MODIFIED)
+                    )
+                    putInt(
+                        ContentResolver.QUERY_ARG_SORT_DIRECTION,
+                        ContentResolver.QUERY_SORT_DIRECTION_DESCENDING
+                    )
+                    putInt(ContentResolver.QUERY_ARG_LIMIT, limit)
+                }
+                try {
+                    context.contentResolver.query(uri, projection, queryArgs, null)
+                } catch (_: Exception) {
+                    context.contentResolver.query(
+                        uri,
+                        projection,
+                        selection,
+                        null,
+                        "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+                    )
+                }
+            } else {
                 context.contentResolver.query(
                     uri,
                     projection,
@@ -206,20 +248,25 @@ object MediaStoreCategory {
                     "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
                 )
             }
-        } else {
-            context.contentResolver.query(
-                uri,
-                projection,
-                selection,
-                null,
-                "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
-            )
-        } ?: return emptyList()
+        } catch (_: SecurityException) {
+            null
+        }
 
         val primaryRoot = Environment.getExternalStorageDirectory().path.trimEnd('/')
         val primaryRootPrefix = "$primaryRoot/"
 
-        return cursor.use {
+        val seen = HashSet<String>(64)
+        val results = ArrayList<CategoryFileItem>(64)
+        fun formatParent(rawPath: String): String {
+            val parent = rawPath.substringBeforeLast('/', "")
+            return when {
+                parent.isEmpty() || parent == primaryRoot -> "/"
+                parent.startsWith(primaryRootPrefix) -> parent.removePrefix(primaryRootPrefix)
+                else -> parent
+            }
+        }
+
+        cursor?.use {
             val idCol = it.getColumnIndex(MediaStore.MediaColumns._ID)
             val mediaTypeCol = it.getColumnIndex(MediaStore.Files.FileColumns.MEDIA_TYPE)
             val dataCol = it.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA)
@@ -227,9 +274,6 @@ object MediaStoreCategory {
             val mimeCol = it.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
             val sizeCol = it.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
             val dateCol = it.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
-
-            val seen = HashSet<String>(minOf(it.count.coerceAtLeast(16), limit))
-            val results = ArrayList<CategoryFileItem>(minOf(it.count.coerceAtLeast(16), limit))
 
             while (it.moveToNext()) {
                 val rawPath = it.getStringOrNull(dataCol) ?: continue
@@ -244,68 +288,144 @@ object MediaStoreCategory {
                 var mimeType = guessedMimeType
                 var isSplitBundle = false
                 if (category == FileCategory.APKS) {
-                    val ext = displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                    val isStandardApk = ext == "apk" || guessedMimeType.isApk
-                    val isStandardBundle = DocumentAndBundleThumbnailHelper.isSplitApkBundle(ext)
-                    if (isStandardApk) {
-                        mimeType = MimeType.APK
-                    } else if (isStandardBundle) {
-                        isSplitBundle = true
+                    val matched = if (guessedMimeType.isApk) {
+                        MimeType.APK to false
                     } else {
-                        val variantKind = classifyApkVariant(displayName) ?: continue
-                        val variantIsBundle = variantKind == ApkVariantKind.BUNDLE
-                        if (!isValidApkVariantFile(rawPath, variantIsBundle)) continue
-                        if (variantIsBundle) {
-                            isSplitBundle = true
-                        } else {
-                            mimeType = MimeType.APK
-                        }
+                        matchApkFile(displayName, rawPath, verifyVariantContent = true) ?: continue
                     }
+                    mimeType = matched.first
+                    isSplitBundle = matched.second
                 }
 
                 val mediaStoreUri = if (idCol >= 0 && mediaTypeCol >= 0) {
                     val id = it.getLong(idCol)
                     when (it.getInt(mediaTypeCol)) {
                         MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE ->
-                            ContentUris.withAppendedId(
-                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                                id
-                            )
+                            ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
                         MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO ->
-                            ContentUris.withAppendedId(
-                                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                                id
-                            )
+                            ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
                         else -> null
                     }
                 } else {
                     null
                 }
 
-                val parentPath = rawPath.substringBeforeLast('/', "")
-                val friendlyParent = when {
-                    parentPath.isEmpty() || parentPath == primaryRoot -> "/"
-                    parentPath.startsWith(primaryRootPrefix) ->
-                        parentPath.removePrefix(primaryRootPrefix)
-                    else -> parentPath
-                }
-                val size = it.getLong(sizeCol)
-                val modifiedMillis = it.getLong(dateCol) * 1000L
-
                 results += CategoryFileItem(
                     path = Paths.get(rawPath),
                     rawPath = rawPath,
                     displayName = displayName,
-                    parentDisplayPath = friendlyParent,
-                    size = size,
-                    lastModifiedMillis = modifiedMillis,
+                    parentDisplayPath = formatParent(rawPath),
+                    size = it.getLong(sizeCol),
+                    lastModifiedMillis = it.getLong(dateCol) * 1000L,
                     mimeType = mimeType,
                     mediaStoreUri = mediaStoreUri,
                     isSplitBundle = isSplitBundle
                 )
                 if (results.size >= limit) break
             }
-            results
         }
+
+        if ((category == FileCategory.DOCUMENTS || category == FileCategory.APKS) && results.size < limit) {
+            if (supplementFromFilesystem(primaryRoot, category, documentSubCategory, seen, results, limit, ::formatParent)) {
+                results.sortByDescending { it.lastModifiedMillis }
+            }
+        }
+
+        return results
+    }
+
+    private fun supplementFromFilesystem(
+        primaryRoot: String,
+        category: FileCategory,
+        documentSubCategory: DocumentSubCategory,
+        seen: MutableSet<String>,
+        results: MutableList<CategoryFileItem>,
+        limit: Int,
+        formatParent: (String) -> String
+    ): Boolean {
+        val docExts = if (category == FileCategory.DOCUMENTS) documentSubCategory.extensionSet else emptySet()
+        fun match(name: String, rawPath: String, verifyVariant: Boolean): Pair<MimeType, Boolean>? =
+            if (category == FileCategory.DOCUMENTS) {
+                if (name.substringAfterLast('.', "").lowercase(Locale.ROOT) in docExts) {
+                    MimeType.guessFromPath(rawPath) to false
+                } else null
+            } else {
+                matchApkFile(name, rawPath, verifyVariant)
+            }
+
+        var addedAny = false
+        fun addItem(rawPath: String, name: String, size: Long, modifiedMillis: Long, matched: Pair<MimeType, Boolean>) {
+            if (size <= 0L || !seen.add(rawPath)) return
+            results += CategoryFileItem(
+                path = Paths.get(rawPath),
+                rawPath = rawPath,
+                displayName = name,
+                parentDisplayPath = formatParent(rawPath),
+                size = size,
+                lastModifiedMillis = modifiedMillis,
+                mimeType = matched.first,
+                isSplitBundle = matched.second
+            )
+            addedAny = true
+        }
+
+        val rootDir = File(primaryRoot)
+        if (rootDir.isDirectory && rootDir.canRead()) {
+            val queue = ArrayDeque<Pair<File, Int>>().apply { addLast(rootDir to 0) }
+            var scannedDirs = 0
+            while (queue.isNotEmpty() && scannedDirs < MAX_FALLBACK_SCAN_DIRS && results.size < limit) {
+                val (dir, depth) = queue.removeFirst()
+                scannedDirs++
+                for (child in dir.listFiles() ?: continue) {
+                    val name = child.name
+                    if (name.startsWith(".")) continue
+                    if (child.isDirectory) {
+                        if (depth < MAX_FALLBACK_SCAN_DEPTH &&
+                            !(depth == 0 && name.equals("Android", ignoreCase = true)) &&
+                            runCatching { child.canonicalPath == child.absolutePath }.getOrDefault(false)
+                        ) {
+                            queue.addLast(child to (depth + 1))
+                        }
+                    } else if (child.isFile) {
+                        val rawPath = child.absolutePath
+                        val matched = match(name, rawPath, true) ?: continue
+                        addItem(rawPath, name, child.length(), child.lastModified(), matched)
+                        if (results.size >= limit) break
+                    }
+                }
+            }
+        }
+
+        val canUseRoot = isRunningAsRoot || Settings.ROOT_STRATEGY.value != RootStrategy.NEVER
+        for (rel in APP_RECEIVED_SUBDIRS) {
+            if (results.size >= limit) break
+            val dirFile = File(primaryRoot, rel)
+            val directChildren = dirFile.listFiles()
+            if (directChildren != null) {
+                for (child in directChildren) {
+                    if (!child.isFile || child.name.startsWith(".")) continue
+                    val rawPath = child.absolutePath
+                    val matched = match(child.name, rawPath, true) ?: continue
+                    addItem(rawPath, child.name, child.length(), child.lastModified(), matched)
+                    if (results.size >= limit) break
+                }
+            } else if (canUseRoot) {
+                runCatching {
+                    Files.newDirectoryStream(Paths.get(dirFile.absolutePath)).use { stream ->
+                        for (childPath in stream) {
+                            if (results.size >= limit) break
+                            val name = childPath.fileName?.toString()?.takeUnless { it.startsWith(".") } ?: continue
+                            val rawPath = childPath.toString()
+                            val matched = match(name, rawPath, false) ?: continue
+                            val attrs = runCatching { Files.readAttributes(childPath, BasicFileAttributes::class.java) }.getOrNull()
+                            if (attrs?.isRegularFile == true) {
+                                addItem(rawPath, name, attrs.size(), attrs.lastModifiedTime().toMillis(), matched)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return addedAny
     }
 }

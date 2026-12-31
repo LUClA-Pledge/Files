@@ -883,6 +883,14 @@
     <string name="category_sort_size">按文件大小（从大到小）</string>
     <string name="category_sort_name">按文件名（A–Z）</string>
     <string name="category_locate_folder">定位到所在文件夹</string>
+    <string name="category_doc_all">全部</string>
+    <string name="category_doc_pdf">PDF</string>
+    <string name="category_doc_word">Word</string>
+    <string name="category_doc_excel">Excel</string>
+    <string name="category_doc_ppt">PPT</string>
+    <string name="category_doc_ebook">电子书</string>
+    <string name="category_doc_text">文本</string>
+    <string name="category_doc_data_log">配置与日志</string>
 
     <string name="storage_presets_label">常用预设</string>
     <string name="storage_webdav_preset_jianguoyun">坚果云</string>

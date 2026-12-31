@@ -1,15 +1,24 @@
 package me.zhanghai.android.files.category
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,6 +26,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,7 +35,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -53,10 +62,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -168,6 +179,7 @@ private object CategorySortPrefs {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FileCategoryScreen(
     category: FileCategory,
@@ -184,7 +196,16 @@ private fun FileCategoryScreen(
     val bridge = LocalFileListNavigationBridge.current
     val coroutineScope = rememberCoroutineScope()
 
-    val library = remember(category) { FileCategoryLibraries[category] }
+    var documentSubCategory by rememberSaveable { mutableStateOf(DocumentSubCategory.ALL) }
+    var categoryPanelExpanded by rememberSaveable { mutableStateOf(false) }
+
+    val library = remember(category, documentSubCategory) {
+        if (category == FileCategory.DOCUMENTS) {
+            FileCategoryLibraries.documents(documentSubCategory)
+        } else {
+            FileCategoryLibraries[category]
+        }
+    }
     val items by library.flow.collectAsStateWithLifecycle()
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -197,6 +218,11 @@ private fun FileCategoryScreen(
     var overflowMenuExpanded by remember { mutableStateOf(false) }
     var transferTarget by remember { mutableStateOf<Pair<CategoryFileItem, Boolean>?>(null) }
     var deleteTarget by remember { mutableStateOf<CategoryFileItem?>(null) }
+
+    val canExpandPanel = (embedded && onSelectCategory != null) || category == FileCategory.DOCUMENTS
+    BackHandler(enabled = categoryPanelExpanded) {
+        categoryPanelExpanded = false
+    }
 
     val displayed = remember(items, query, sortBy, sortOrder) {
         val base = items.orEmpty().let { list ->
@@ -276,17 +302,62 @@ private fun FileCategoryScreen(
         }
     }
 
-    val title = stringResource(category.titleRes)
+    val baseTitle = stringResource(category.titleRes)
+    val title = if (category == FileCategory.DOCUMENTS && documentSubCategory != DocumentSubCategory.ALL) {
+        "$baseTitle · ${stringResource(documentSubCategory.titleRes)}"
+    } else {
+        baseTitle
+    }
     val subtitle = items?.let {
         stringResource(R.string.category_item_count, displayed.size)
     }
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (categoryPanelExpanded) 180f else 0f,
+        label = "category_panel_arrow_rotation"
+    )
 
     AppScaffold(
         title = title,
         subtitle = subtitle,
+        titleContent = if (canExpandPanel) {
+            {
+                Column(
+                    modifier = Modifier
+                        .offset(x = (-8).dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { categoryPanelExpanded = !categoryPanelExpanded }
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(text = title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Icon(
+                            painter = painterResource(R.drawable.expand_more_icon_white_24dp),
+                            contentDescription = null,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .graphicsLayer { rotationZ = arrowRotation }
+                        )
+                    }
+                    if (subtitle != null) {
+                        Text(
+                            text = subtitle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+            }
+        } else {
+            null
+        },
         navigationIcon = {
             if (embedded && onNavigationIconClick != null) {
-                IconButton(onClick = onNavigationIconClick) {
+                IconButton(onClick = {
+                    categoryPanelExpanded = false
+                    onNavigationIconClick()
+                }) {
                     Icon(
                         painter = painterResource(R.drawable.menu_icon_control_normal_24dp),
                         contentDescription = stringResource(R.string.open_navigation_drawer)
@@ -298,6 +369,7 @@ private fun FileCategoryScreen(
         },
         actions = {
             IconButton(onClick = {
+                categoryPanelExpanded = false
                 showSearch = !showSearch
                 if (!showSearch) query = ""
             }) {
@@ -307,7 +379,10 @@ private fun FileCategoryScreen(
                 )
             }
             Box {
-                IconButton(onClick = { sortMenuExpanded = true }) {
+                IconButton(onClick = {
+                    categoryPanelExpanded = false
+                    sortMenuExpanded = true
+                }) {
                     Icon(
                         painter = painterResource(R.drawable.sort_icon_control_normal_24dp),
                         contentDescription = stringResource(R.string.category_sort_date)
@@ -408,12 +483,18 @@ private fun FileCategoryScreen(
             if (embedded && onOpenTabSwitcher != null) {
                 ChromeTabCounterButton(
                     tabCount = tabCount,
-                    onClick = onOpenTabSwitcher
+                    onClick = {
+                        categoryPanelExpanded = false
+                        onOpenTabSwitcher()
+                    }
                 )
             }
             if (embedded && onNewTab != null) {
                 Box {
-                    IconButton(onClick = { overflowMenuExpanded = true }) {
+                    IconButton(onClick = {
+                        categoryPanelExpanded = false
+                        overflowMenuExpanded = true
+                    }) {
                         Icon(
                             painter = painterResource(R.drawable.more_vertical_icon_white_24dp),
                             contentDescription = stringResource(R.string.more_options)
@@ -454,122 +535,92 @@ private fun FileCategoryScreen(
             }
         }
     ) { contentPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(contentPadding)
-        ) {
-            if (embedded && onSelectCategory != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    for (entry in FileCategory.entries) {
-                        val isSelected = entry == category
-                        Surface(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable {
-                                    if (!isSelected) {
-                                        onSelectCategory(entry)
-                                    }
-                                },
-                            shape = CircleShape,
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                Color.Transparent
-                            },
-                            border = if (isSelected) {
-                                null
-                            } else {
-                                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                            }
-                        ) {
+        Box(modifier = Modifier.fillMaxSize().padding(contentPadding)) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (isPreloadingRemote) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                    )
+                }
+                if (showSearch) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        placeholder = { Text(stringResource(R.string.category_search_hint)) },
+                        singleLine = true
+                    )
+                }
+                when {
+                    items == null -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    }
+                    displayed.isEmpty() -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(
-                                text = stringResource(entry.shortTitleRes),
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
+                                text = stringResource(R.string.empty),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
-                }
-            }
-            if (isPreloadingRemote) {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                )
-            }
-            if (showSearch) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    placeholder = { Text(stringResource(R.string.category_search_hint)) },
-                    singleLine = true
-                )
-            }
-            when {
-                items == null -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
-                    }
-                }
-                displayed.isEmpty() -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = stringResource(R.string.empty),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                else -> {
-                    val dateFormat = remember {
-                        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
-                    }
-                    val openWithAction: (CategoryFileItem) -> Unit = { item ->
-                        val intent = item.path.fileProviderUri
-                            .createViewIntent(item.mimeType)
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            .withChooser()
-                        context.startActivitySafe(intent)
-                    }
-                    val shareAction: (CategoryFileItem) -> Unit = { item ->
-                        val intent = item.path.fileProviderUri
-                            .createSendStreamIntent(item.mimeType)
-                            .withChooser()
-                        context.startActivitySafe(intent)
-                    }
-                    if (viewType == FileViewType.GRID) {
-                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                            val columnCount = if (gridColumns in 2..4) {
-                                gridColumns
-                            } else {
-                                (maxWidth / 160.dp).toInt().coerceAtLeast(2)
+                    else -> {
+                        val dateFormat = remember {
+                            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+                        }
+                        val openWithAction: (CategoryFileItem) -> Unit = { item ->
+                            val intent = item.path.fileProviderUri
+                                .createViewIntent(item.mimeType)
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                .withChooser()
+                            context.startActivitySafe(intent)
+                        }
+                        val shareAction: (CategoryFileItem) -> Unit = { item ->
+                            val intent = item.path.fileProviderUri
+                                .createSendStreamIntent(item.mimeType)
+                                .withChooser()
+                            context.startActivitySafe(intent)
+                        }
+                        if (viewType == FileViewType.GRID) {
+                            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                                val columnCount = if (gridColumns in 2..4) {
+                                    gridColumns
+                                } else {
+                                    (maxWidth / 160.dp).toInt().coerceAtLeast(2)
+                                }
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(columnCount),
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    gridItems(displayed, key = { it.rawPath }) { item ->
+                                        CategoryFileGridCard(
+                                            item = item,
+                                            onClick = { openItem(item) },
+                                            onLocate = { locateFolder(item) },
+                                            onOpenWith = { openWithAction(item) },
+                                            onCopyToStorage = { transferTarget = item to true },
+                                            onMoveToStorage = { transferTarget = item to false },
+                                            onShare = { shareAction(item) },
+                                            onDelete = { deleteTarget = item }
+                                        )
+                                    }
+                                }
                             }
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(columnCount),
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                gridItems(displayed, key = { it.rawPath }) { item ->
-                                    CategoryFileGridCard(
+                        } else {
+                            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                                items(displayed, key = { it.rawPath }) { item ->
+                                    CategoryFileRow(
                                         item = item,
+                                        dateFormat = dateFormat,
                                         onClick = { openItem(item) },
                                         onLocate = { locateFolder(item) },
                                         onOpenWith = { openWithAction(item) },
@@ -581,20 +632,100 @@ private fun FileCategoryScreen(
                                 }
                             }
                         }
-                    } else {
-                        LazyColumn(modifier = Modifier.fillMaxSize()) {
-                            items(displayed, key = { it.rawPath }) { item ->
-                                CategoryFileRow(
-                                    item = item,
-                                    dateFormat = dateFormat,
-                                    onClick = { openItem(item) },
-                                    onLocate = { locateFolder(item) },
-                                    onOpenWith = { openWithAction(item) },
-                                    onCopyToStorage = { transferTarget = item to true },
-                                    onMoveToStorage = { transferTarget = item to false },
-                                    onShare = { shareAction(item) },
-                                    onDelete = { deleteTarget = item }
-                                )
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = categoryPanelExpanded && canExpandPanel, enter = fadeIn(), exit = fadeOut()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.36f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { categoryPanelExpanded = false }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = categoryPanelExpanded && canExpandPanel,
+                enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    tonalElevation = 3.dp,
+                    shadowElevation = 6.dp
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        if (embedded && onSelectCategory != null) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    for (entry in FileCategory.entries) {
+                                        val isSelected = entry == category
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                                                .clickable {
+                                                    if (!isSelected) onSelectCategory(entry)
+                                                    if (entry != FileCategory.DOCUMENTS) categoryPanelExpanded = false
+                                                }
+                                                .padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = stringResource(entry.shortTitleRes),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (category == FileCategory.DOCUMENTS) {
+                            if (embedded && onSelectCategory != null) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            }
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                for (sub in DocumentSubCategory.entries) {
+                                    val isSelected = sub == documentSubCategory
+                                    Surface(
+                                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { documentSubCategory = sub },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
+                                    ) {
+                                        Text(
+                                            text = stringResource(sub.titleRes),
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
