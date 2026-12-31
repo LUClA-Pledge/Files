@@ -11,22 +11,29 @@ import net.schmizz.sshj.DefaultConfig
 import net.schmizz.sshj.common.Factory
 import net.schmizz.sshj.userauth.keyprovider.KeyProvider
 import net.schmizz.sshj.userauth.keyprovider.KeyProviderUtil
+import net.schmizz.sshj.userauth.method.AuthKeyboardInteractive
 import net.schmizz.sshj.userauth.method.AuthMethod
 import net.schmizz.sshj.userauth.method.AuthPassword
 import net.schmizz.sshj.userauth.method.AuthPublickey
+import net.schmizz.sshj.userauth.method.PasswordResponseProvider
 import net.schmizz.sshj.userauth.password.PasswordUtils
 import java.io.IOException
 
 sealed class Authentication : Parcelable {
-    abstract fun toAuthMethod(): AuthMethod
+    abstract fun toAuthMethods(): List<AuthMethod>
 }
 
 @Parcelize
 data class PasswordAuthentication(
     val password: String
 ) : Authentication() {
-    override fun toAuthMethod(): AuthMethod =
-        AuthPassword(PasswordUtils.createOneOff(password.toCharArray()))
+    override fun toAuthMethods(): List<AuthMethod> =
+        listOf(
+            AuthPassword(PasswordUtils.createOneOff(password.toCharArray())),
+            AuthKeyboardInteractive(
+                PasswordResponseProvider(PasswordUtils.createOneOff(password.toCharArray()))
+            )
+        )
 }
 
 @Parcelize
@@ -34,8 +41,8 @@ data class PublicKeyAuthentication(
     val privateKey: String,
     val privateKeyPassword: String?
 ) : Authentication() {
-    override fun toAuthMethod(): AuthMethod =
-        AuthPublickey(createKeyProvider(privateKey, privateKeyPassword))
+    override fun toAuthMethods(): List<AuthMethod> =
+        listOf(AuthPublickey(createKeyProvider(privateKey, privateKeyPassword)))
 
     companion object {
         private val KEY_PROVIDER_FACTORIES = DefaultConfig().fileKeyProviderFactories

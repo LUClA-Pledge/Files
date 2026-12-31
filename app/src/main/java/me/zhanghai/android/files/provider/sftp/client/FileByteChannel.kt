@@ -17,11 +17,14 @@ import net.schmizz.sshj.sftp.RemoteFileAccessor
 import net.schmizz.sshj.sftp.Response
 import net.schmizz.sshj.sftp.SFTPException
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.channels.AsynchronousCloseException
 import java.nio.channels.ClosedByInterruptException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 class FileByteChannel(
     private val file: RemoteFile,
@@ -35,6 +38,7 @@ class FileByteChannel(
             throw e.maybeToSpecificException()
         }
             .asFuture()
+            .withDefaultTimeout(timeoutMillis)
             .map(
                 { response ->
                     val dataLength: Int
@@ -125,8 +129,19 @@ class FileByteChannel(
         } catch (e: SFTPException) {
             // NO_SUCH_FILE is returned when canceling an in-progress copy to SFTP server.
             if (e.statusCode != Response.StatusCode.NO_SUCH_FILE) {
-                throw e
+                throw e.maybeToSpecificException()
             }
+        } catch (e: IOException) {
+            throw e.maybeToSpecificException()
         }
     }
+
+    private fun <T> Future<T>.withDefaultTimeout(timeoutMillis: Long): Future<T> =
+        if (timeoutMillis <= 0L) this else object : Future<T> by this {
+            override fun get(): T = try {
+                get(timeoutMillis, TimeUnit.MILLISECONDS)
+            } catch (e: TimeoutException) {
+                throw ExecutionException(SocketTimeoutException("SFTP read timed out").apply { initCause(e) })
+            }
+        }
 }

@@ -29,10 +29,17 @@ import me.zhanghai.android.files.provider.clouddrive.TianyiBackend
 import me.zhanghai.android.files.provider.common.ForeignCopyMove
 import me.zhanghai.android.files.provider.gdrive.GoogleDriveFileSystemProvider
 import me.zhanghai.android.files.provider.s3.S3FileSystemProvider
+import me.zhanghai.android.files.provider.sftp.client.Client as SftpClient
+import me.zhanghai.android.files.provider.sftp.client.ClientException
+import me.zhanghai.android.files.provider.sftp.client.PasswordAuthentication
 import me.zhanghai.android.files.provider.sftp.client.SftpHostKeyChangedException
 import me.zhanghai.android.files.provider.sftp.client.SftpHostKeyStore
 import me.zhanghai.android.files.test.AppProviderRule
 import me.zhanghai.android.files.viewer.web.resolveSafeSiblingPath
+import net.schmizz.sshj.transport.TransportException
+import net.schmizz.sshj.userauth.UserAuthException
+import net.schmizz.sshj.userauth.method.AuthKeyboardInteractive
+import net.schmizz.sshj.userauth.method.AuthPassword
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -48,6 +55,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import java.io.File
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.security.KeyPairGenerator
 import java.time.Instant
@@ -111,6 +120,60 @@ class SecurityAndDataSafetyTest {
         } catch (_: SftpHostKeyChangedException) {
             // Expected
         }
+    }
+
+    @Test
+    fun sftpConnectRetryPolicyAndPasswordAuthMethods() {
+        var attempts = 0
+        val result = SftpClient.connectWithRetry(maxAttempts = 4, backoffMillis = { 0L }) { attempt ->
+            attempts = attempt
+            when (attempt) {
+                1 -> throw SocketTimeoutException("connect timed out")
+                2 -> throw TransportException("kex timeout")
+                else -> "connected"
+            }
+        }
+        assertEquals("connected", result)
+        assertEquals(3, attempts)
+
+        var authAttempts = 0
+        try {
+            SftpClient.connectWithRetry(maxAttempts = 4, backoffMillis = { 0L }) {
+                authAttempts++
+                throw UserAuthException("Exhausted available authentication methods")
+            }
+            fail("Expected ClientException")
+        } catch (_: ClientException) {
+            assertEquals(1, authAttempts)
+        }
+
+        var hostKeyAttempts = 0
+        val hostKeyErr = SftpHostKeyChangedException("1.2.3.4", 22, "SHA256:OLD", "SHA256:NEW")
+        try {
+            SftpClient.connectWithRetry(maxAttempts = 4, backoffMillis = { 0L }) {
+                hostKeyAttempts++
+                throw TransportException(hostKeyErr)
+            }
+            fail("Expected ClientException")
+        } catch (e: ClientException) {
+            assertEquals(1, hostKeyAttempts)
+            assertEquals(hostKeyErr, e.cause)
+        }
+
+        var interruptAttempts = 0
+        try {
+            SftpClient.connectWithRetry(maxAttempts = 4, backoffMillis = { 0L }) {
+                interruptAttempts++
+                throw InterruptedIOException("cancelled")
+            }
+            fail("Expected ClientException")
+        } catch (_: ClientException) {
+            assertEquals(1, interruptAttempts)
+        }
+
+        val methods = PasswordAuthentication("secret").toAuthMethods()
+        assertTrue(methods.any { it is AuthPassword })
+        assertTrue(methods.any { it is AuthKeyboardInteractive })
     }
 
     @Test

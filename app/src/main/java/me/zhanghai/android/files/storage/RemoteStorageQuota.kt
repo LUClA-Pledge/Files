@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeoutOrNull
 import me.zhanghai.android.files.R
 import me.zhanghai.android.files.app.applicationScope
@@ -227,7 +227,7 @@ object RemoteStorageQuotaManager {
             applicationScope.launch {
                 try {
                     val result = withTimeoutOrNull(QUERY_TIMEOUT_MILLIS) {
-                        withContext(Dispatchers.IO) {
+                        runInterruptible(Dispatchers.IO) {
                             runCatching { queryQuota(storage, storageCustomPaths) }.getOrNull()
                         }
                     }
@@ -247,10 +247,10 @@ object RemoteStorageQuotaManager {
 
     suspend fun discoverQuotaCandidates(storage: Storage): List<RemoteStorageQuotaCandidate> =
         withTimeoutOrNull(DISCOVERY_TIMEOUT_MILLIS) {
-            withContext(Dispatchers.IO) {
+            runInterruptible(Dispatchers.IO) {
                 when (storage) {
                     is SftpServer -> {
-                        val sftpPath = storage.path as? SftpPath ?: return@withContext emptyList()
+                        val sftpPath = storage.path as? SftpPath ?: return@runInterruptible emptyList()
                         SftpClient.listMountPoints(sftpPath).map { info ->
                             RemoteStorageQuotaCandidate(
                                 path = info.path,
