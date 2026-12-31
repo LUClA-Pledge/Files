@@ -27,12 +27,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.core.content.edit
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -63,7 +66,9 @@ import me.zhanghai.android.files.ui.AppTopAppBar
 import me.zhanghai.android.files.ui.HideOnScrollTopBar
 import me.zhanghai.android.files.ui.MediaLibraryAccessDenied
 import me.zhanghai.android.files.ui.MediaLibraryMessage
+import me.zhanghai.android.files.ui.MenuItem
 import me.zhanghai.android.files.ui.NavigateUpButton
+import me.zhanghai.android.files.ui.RoundedDropdownMenu
 import me.zhanghai.android.files.ui.rememberAppBarScrollState
 import me.zhanghai.android.files.ui.sampleStatusBarContent
 import me.zhanghai.android.files.util.isTelevision
@@ -103,6 +108,18 @@ private fun GalleryScreen(state: GalleryState?) {
     }
     var tab by rememberSaveable { mutableStateOf(GalleryTab.PHOTOS) }
     var albumId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val albumPrefs = remember(context) {
+        context.getSharedPreferences("gallery_prefs", android.content.Context.MODE_PRIVATE)
+    }
+    var albumColumns by rememberSaveable {
+        mutableIntStateOf(albumPrefs.getInt("album_columns", 3).coerceIn(2, 5))
+    }
+    val updateAlbumColumns: (Int) -> Unit = { cols ->
+        val clamped = cols.coerceIn(2, 5)
+        albumColumns = clamped
+        albumPrefs.edit { putInt("album_columns", clamped) }
+    }
+    var albumColumnsMenuExpanded by remember { mutableStateOf(false) }
     var selectedIds by rememberSaveable(stateSaver = SelectedIdsSaver) {
         mutableStateOf(emptySet())
     }
@@ -206,6 +223,30 @@ private fun GalleryScreen(state: GalleryState?) {
                         },
                         actions = {
                             if (album == null) {
+                                if (tab == GalleryTab.ALBUMS) {
+                                    Box {
+                                        IconButton(onClick = { albumColumnsMenuExpanded = true }) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.view_grid_icon_control_normal_24dp),
+                                                contentDescription = null
+                                            )
+                                        }
+                                        RoundedDropdownMenu(
+                                            expanded = albumColumnsMenuExpanded,
+                                            onDismissRequest = { albumColumnsMenuExpanded = false }
+                                        ) {
+                                            for (cols in 2..5) {
+                                                MenuItem(
+                                                    iconRes = null,
+                                                    title = "$cols" + if (cols == albumColumns) " ✓" else ""
+                                                ) {
+                                                    updateAlbumColumns(cols)
+                                                    albumColumnsMenuExpanded = false
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 AppBarTabSwitch(
                                     tabs = GalleryTab.entries,
                                     selectedTab = tab,
@@ -285,6 +326,8 @@ private fun GalleryScreen(state: GalleryState?) {
                 else ->
                     GalleryAlbumGrid(
                         albums = state.albums,
+                        columns = albumColumns,
+                        onColumnsChange = updateAlbumColumns,
                         onAlbumClick = { albumId = it.id },
                         gridState = gridState,
                         albumIdToFocus = albumIdToFocus,
@@ -356,11 +399,11 @@ private val GalleryTab.labelRes: Int
 
 private val TELEVISION_MARGIN = 32.dp
 
-private val ALBUM_MIN_WIDTH = 150.dp
-
 @Composable
 private fun GalleryAlbumGrid(
     albums: List<GalleryAlbum>,
+    columns: Int,
+    onColumnsChange: (Int) -> Unit,
     onAlbumClick: (GalleryAlbum) -> Unit,
     gridState: LazyGridState,
     albumIdToFocus: Long?,
@@ -368,18 +411,24 @@ private fun GalleryAlbumGrid(
     contentPadding: PaddingValues
 ) {
     val layoutDirection = LocalLayoutDirection.current
+    val currentColumns by rememberUpdatedState(columns)
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(ALBUM_MIN_WIDTH),
-        modifier = Modifier.fillMaxSize(),
+        columns = GridCells.Fixed(columns),
+        modifier = Modifier
+            .fillMaxSize()
+            .pinchToZoom(
+                onZoomIn = { onColumnsChange(currentColumns - 1) },
+                onZoomOut = { onColumnsChange(currentColumns + 1) }
+            ),
         state = gridState,
         contentPadding = PaddingValues(
-            start = contentPadding.calculateStartPadding(layoutDirection) + 16.dp,
-            top = contentPadding.calculateTopPadding() + 16.dp,
-            end = contentPadding.calculateEndPadding(layoutDirection) + 16.dp,
-            bottom = contentPadding.calculateBottomPadding() + 16.dp
+            start = contentPadding.calculateStartPadding(layoutDirection) + 12.dp,
+            top = contentPadding.calculateTopPadding() + 12.dp,
+            end = contentPadding.calculateEndPadding(layoutDirection) + 12.dp,
+            bottom = contentPadding.calculateBottomPadding() + 12.dp
         ),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         items(albums, key = { it.id }) { album ->
             GalleryAlbumItem(

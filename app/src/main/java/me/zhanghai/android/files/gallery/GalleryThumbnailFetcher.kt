@@ -22,7 +22,12 @@ import coil3.fetch.SourceFetchResult
 import coil3.key.Keyer
 import coil3.request.Options
 import coil3.size.pxOrElse
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import me.zhanghai.android.files.coil.VideoFrameFetcher
+import me.zhanghai.android.files.compat.getFrameAtTimeCompat
+import me.zhanghai.android.files.compat.getScaledFrameAtTimeCompat
+import me.zhanghai.android.files.compat.use
 import me.zhanghai.android.files.util.runWithCancellationSignal
 import okio.buffer
 import okio.source
@@ -59,6 +64,22 @@ class GalleryThumbnailFetcher(
             )
         }
         if (data.isVideo) {
+            if (data.uri.authority != MediaStore.AUTHORITY) {
+                return nonMediaStoreVideoSemaphore.withPermit {
+                    val size = options.size.width.pxOrElse { DEFAULT_SIZE }.coerceAtMost(DEFAULT_SIZE)
+                    val bitmap = MediaMetadataRetriever().use { retriever ->
+                        retriever.setDataSource(context, data.uri)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                            retriever.getScaledFrameAtTimeCompat(
+                                0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, size, size, null
+                            )
+                        } else {
+                            retriever.getFrameAtTimeCompat(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, null)
+                        }
+                    } ?: return@withPermit null
+                    ImageFetchResult(bitmap.toDrawable(context.resources).asImage(), true, DataSource.DISK)
+                }
+            }
             return videoFrameFetcherFactory.create(data, options, imageLoader).fetch()
         }
         val inputStream = checkNotNull(contentResolver.openInputStream(data.uri)) {
@@ -88,5 +109,6 @@ class GalleryThumbnailFetcher(
     companion object {
         // @see android.provider.MediaStore.ThumbnailConstants.MINI_SIZE
         private const val DEFAULT_SIZE = 512
+        private val nonMediaStoreVideoSemaphore = Semaphore(2)
     }
 }

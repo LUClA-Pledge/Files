@@ -11,8 +11,9 @@ import me.zhanghai.android.files.util.MediaStoreLibrary
 /** The photos and videos of the device, shared by the gallery and its viewer. */
 object Gallery : MediaStoreLibrary<GalleryState>(
     uris = { listOf(MediaStoreGallery.imagesUri, MediaStoreGallery.videosUri) },
-    load = { MediaStoreGallery.loadState(application) },
-    onAccessDenied = { GalleryState(emptyList(), isAccessDenied = true) }
+    load = { GalleryState(MediaStoreGallery.loadMedia(application)) },
+    onAccessDenied = { GalleryState(emptyList(), isAccessDenied = true) },
+    loadSupplementary = { state -> MediaStoreGallery.supplementAppAlbums(state) }
 )
 
 class GalleryState(

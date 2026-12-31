@@ -31,7 +31,8 @@ import me.zhanghai.android.files.app.applicationScope
 abstract class MediaStoreLibrary<T : Any>(
     private val uris: () -> List<Uri>,
     private val load: () -> T,
-    private val onAccessDenied: () -> T
+    private val onAccessDenied: () -> T,
+    private val loadSupplementary: ((T) -> T)? = null
 ) {
     private val _flow = MutableStateFlow<T?>(null)
     val flow: StateFlow<T?> = _flow.asStateFlow()
@@ -93,13 +94,21 @@ abstract class MediaStoreLibrary<T : Any>(
         loadJob?.cancel()
         loadJob = applicationScope.launch {
             delay(delayMillis)
-            _flow.value = runInterruptible(Dispatchers.IO) {
+            val primary = runInterruptible(Dispatchers.IO) {
                 try {
                     load()
                 } catch (e: SecurityException) {
                     e.printStackTrace()
                     onAccessDenied()
                 }
+            }
+            _flow.value = primary
+            val supplement = loadSupplementary ?: return@launch
+            val updated = runInterruptible(Dispatchers.IO) {
+                runCatching { supplement(primary) }.getOrNull()
+            }
+            if (updated != null && updated !== primary) {
+                _flow.value = updated
             }
         }
     }

@@ -45,31 +45,40 @@ object MediaStoreGallery {
 
     private val APP_MEDIA_ALBUMS = listOf(
         "Telegram Video" to listOf(
+            "Android/media/org.telegram.messenger/Telegram/Telegram Video",
             "Android/data/org.telegram.messenger/files/Telegram/Telegram Video",
             "Android/data/org.telegram.messenger.web/files/Telegram/Telegram Video",
             "Android/data/org.thunderdog.challegram/files/videos",
+            "Movies/Telegram",
             "Telegram/Telegram Video"
         ),
         "Telegram Images" to listOf(
+            "Android/media/org.telegram.messenger/Telegram/Telegram Images",
             "Android/data/org.telegram.messenger/files/Telegram/Telegram Images",
             "Android/data/org.telegram.messenger.web/files/Telegram/Telegram Images",
+            "Pictures/Telegram",
             "Telegram/Telegram Images"
         ),
         "QQ" to listOf(
             "Android/data/com.tencent.mobileqq/Tencent/QQfile_recv",
-            "Android/data/com.tencent.tim/Tencent/TIMfile_recv"
+            "Android/data/com.tencent.tim/Tencent/TIMfile_recv",
+            "Tencent/QQfile_recv"
         ),
-        "WeChat" to listOf("Android/data/com.tencent.mm/MicroMsg/Download"),
+        "WeChat" to listOf(
+            "Android/data/com.tencent.mm/MicroMsg/Download",
+            "Download/WeiXin"
+        ),
         "WhatsApp Video" to listOf("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Video"),
         "WhatsApp Images" to listOf("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images")
     )
 
-    /** All the photos and videos, newest first, plus unindexed app albums (albums tab only). */
+    /** Appends unindexed app albums asynchronously without delaying initial gallery load. */
     @WorkerThread
-    fun loadState(context: Context): GalleryState {
-        val media = loadMedia(context)
-        val indexedPaths = HashSet<String>(media.size).apply { media.forEach { add(it.data) } }
-        return GalleryState(media = media, extraAlbums = loadAppAlbums(indexedPaths))
+    fun supplementAppAlbums(state: GalleryState): GalleryState {
+        if (state.isAccessDenied) return state
+        val indexedPaths = HashSet<String>(state.media.size).apply { state.media.forEach { add(it.data) } }
+        val extraAlbums = loadAppAlbums(indexedPaths)
+        return if (extraAlbums.isEmpty()) state else GalleryState(state.media, extraAlbums, state.isAccessDenied)
     }
 
     /** All the photos and videos, newest first. */
@@ -106,24 +115,39 @@ object MediaStoreGallery {
                     albumName = albumName
                 )
             }
-            for (rel in relDirs) {
-                val dir = File(root, rel)
+            fun scanDir(dir: File, depth: Int) {
                 val direct = dir.listFiles()
-                if (direct != null) {
-                    direct.forEach { if (it.isFile) collect(it.absolutePath, it.name, it.length(), it.lastModified()) }
+                if (!direct.isNullOrEmpty()) {
+                    for (child in direct) {
+                        if (child.name.startsWith(".")) continue
+                        if (child.isFile) {
+                            collect(child.absolutePath, child.name, child.length(), child.lastModified())
+                        } else if (child.isDirectory && depth < 1) {
+                            scanDir(child, depth + 1)
+                        }
+                    }
                 } else if (canUseRoot) {
                     runCatching {
                         Files.newDirectoryStream(Paths.get(dir.absolutePath)).use { stream ->
                             for (child in stream) {
-                                val name = child.fileName?.toString() ?: continue
-                                val attrs = runCatching { Files.readAttributes(child, BasicFileAttributes::class.java) }.getOrNull()
-                                if (attrs?.isRegularFile == true) {
-                                    collect(child.toString(), name, attrs.size(), attrs.lastModifiedTime().toMillis())
+                                val name = child.fileName?.toString()?.takeUnless { it.startsWith(".") } ?: continue
+                                val rawPath = child.toString()
+                                val mime = MimeType.guessFromPath(rawPath)
+                                val isMedia = mime.isVideo || mime.isImage
+                                if (!isMedia && depth >= 1) continue
+                                val attrs = runCatching { Files.readAttributes(child, BasicFileAttributes::class.java) }.getOrNull() ?: continue
+                                if (attrs.isRegularFile && isMedia) {
+                                    collect(rawPath, name, attrs.size(), attrs.lastModifiedTime().toMillis())
+                                } else if (attrs.isDirectory && depth < 1) {
+                                    scanDir(File(rawPath), depth + 1)
                                 }
                             }
                         }
                     }
                 }
+            }
+            for (rel in relDirs) {
+                scanDir(File(root, rel), 0)
             }
             items.takeIf { it.isNotEmpty() }?.let {
                 GalleryAlbum(albumId, albumName, it.sortedByDescending { m -> m.dateTaken })

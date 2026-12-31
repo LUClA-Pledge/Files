@@ -50,7 +50,12 @@ object FileCategoryLibraries {
         object : MediaStoreLibrary<List<CategoryFileItem>>(
             uris = { listOf(MediaStoreCategory.filesUri) },
             load = { MediaStoreCategory.load(application, category, docSub) },
-            onAccessDenied = { emptyList() }
+            onAccessDenied = { emptyList() },
+            loadSupplementary = if (category == FileCategory.DOCUMENTS || category == FileCategory.APKS) {
+                { primary -> MediaStoreCategory.supplement(primary, category, docSub) }
+            } else {
+                null
+            }
         ) {}
 
     private val libraries = FileCategory.entries.associateWith { create(it) }
@@ -61,16 +66,21 @@ object FileCategoryLibraries {
 }
 
 /**
- * Fast SQL-filtered MediaStore queries for global file categories, with a lightweight filesystem
- * supplement for documents so files in .nomedia folders or not yet indexed by MediaStore (such as
- * freshly downloaded PDFs) are never missed.
+ * Fast SQL-filtered MediaStore queries for global file categories, with async filesystem
+ * supplementation for documents and APKs so initial render is instant while .nomedia and
+ * QQ/WeChat directories are still picked up.
  */
 object MediaStoreCategory {
     private const val RECENT_LIMIT = 300
     private const val CATEGORY_LIMIT = 2000
-    private const val DOCUMENT_LIMIT = 10000
-    private const val MAX_FALLBACK_SCAN_DEPTH = 10
-    private const val MAX_FALLBACK_SCAN_DIRS = 3000
+    private const val DOCUMENT_LIMIT = 2000
+    private const val MAX_FALLBACK_SCAN_DEPTH = 4
+    private const val MAX_FALLBACK_SCAN_DIRS = 400
+
+    private val PRIORITY_SCAN_SUBDIRS = listOf(
+        "Download", "Documents", "Tencent", "Telegram", "Books", "Office",
+        "BaiduNetdisk", "Quark", "AliYunPan"
+    )
 
     private val APK_EXTENSIONS = listOf("apk", "apks", "xapk", "apkm")
 
@@ -183,6 +193,11 @@ object MediaStoreCategory {
             "AND ${MediaStore.MediaColumns.DATA} NOT LIKE '%/.%' " +
             "AND ${MediaStore.MediaColumns.DATA} NOT LIKE '%/Android/data/%' " +
             "AND ${MediaStore.MediaColumns.DATA} NOT LIKE '%/Android/obb/%'"
+        val nonMediaFilter = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (${MediaStore.Files.FileColumns.MEDIA_TYPE_NONE}, ${MediaStore.Files.FileColumns.MEDIA_TYPE_DOCUMENT})"
+        } else {
+            "${MediaStore.Files.FileColumns.MEDIA_TYPE} = ${MediaStore.Files.FileColumns.MEDIA_TYPE_NONE}"
+        }
 
         val (selection, limit) = when (category) {
             FileCategory.RECENT -> baseFilter to RECENT_LIMIT
@@ -196,7 +211,7 @@ object MediaStoreCategory {
                     }
                 }
                 val extSql = conditions.joinToString(" OR ")
-                "$baseFilter AND ($extSql)" to DOCUMENT_LIMIT
+                "$nonMediaFilter AND $baseFilter AND ($extSql)" to DOCUMENT_LIMIT
             }
             FileCategory.APKS -> {
                 val extSql = APK_EXTENSIONS.joinToString(" OR ") {
@@ -204,13 +219,13 @@ object MediaStoreCategory {
                 }
                 val variantSql = "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE '%.apk%' " +
                     "OR ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE '%.xapk%'"
-                "$baseFilter AND ($extSql OR $variantSql OR ${MediaStore.MediaColumns.MIME_TYPE} = 'application/vnd.android.package-archive')" to CATEGORY_LIMIT
+                "$nonMediaFilter AND $baseFilter AND ($extSql OR $variantSql OR ${MediaStore.MediaColumns.MIME_TYPE} = 'application/vnd.android.package-archive')" to CATEGORY_LIMIT
             }
             FileCategory.ARCHIVES -> {
                 val extSql = ARCHIVE_EXTENSIONS.joinToString(" OR ") {
                     "${MediaStore.MediaColumns.DATA} LIKE '%.$it'"
                 }
-                "$baseFilter AND ($extSql)" to CATEGORY_LIMIT
+                "$nonMediaFilter AND $baseFilter AND ($extSql)" to CATEGORY_LIMIT
             }
         }
 
@@ -325,12 +340,34 @@ object MediaStoreCategory {
             }
         }
 
-        if ((category == FileCategory.DOCUMENTS || category == FileCategory.APKS) && results.size < limit) {
-            if (supplementFromFilesystem(primaryRoot, category, documentSubCategory, seen, results, limit, ::formatParent)) {
-                results.sortByDescending { it.lastModifiedMillis }
+        return results
+    }
+
+    @WorkerThread
+    fun supplement(
+        primary: List<CategoryFileItem>,
+        category: FileCategory,
+        documentSubCategory: DocumentSubCategory = DocumentSubCategory.ALL
+    ): List<CategoryFileItem> {
+        val limit = if (category == FileCategory.DOCUMENTS) DOCUMENT_LIMIT else CATEGORY_LIMIT
+        if (primary.size >= limit) return primary
+        val primaryRoot = Environment.getExternalStorageDirectory().path.trimEnd('/')
+        val primaryRootPrefix = "$primaryRoot/"
+        val seen = HashSet<String>(primary.size + 64).apply { primary.forEach { add(it.rawPath) } }
+        val results = ArrayList<CategoryFileItem>(primary.size + 32).apply { addAll(primary) }
+        fun formatParent(rawPath: String): String {
+            val parent = rawPath.substringBeforeLast('/', "")
+            return when {
+                parent.isEmpty() || parent == primaryRoot -> "/"
+                parent.startsWith(primaryRootPrefix) -> parent.removePrefix(primaryRootPrefix)
+                else -> parent
             }
         }
-
+        val added = supplementFromFilesystem(
+            primaryRoot, category, documentSubCategory, seen, results, limit, ::formatParent
+        )
+        if (!added) return primary
+        results.sortByDescending { it.lastModifiedMillis }
         return results
     }
 
@@ -371,7 +408,20 @@ object MediaStoreCategory {
 
         val rootDir = File(primaryRoot)
         if (rootDir.isDirectory && rootDir.canRead()) {
-            val queue = ArrayDeque<Pair<File, Int>>().apply { addLast(rootDir to 0) }
+            // Scan top-level files + high-frequency user folders with bounded depth (fast, no canonicalPath syscall).
+            val queue = ArrayDeque<Pair<File, Int>>()
+            rootDir.listFiles()?.forEach { child ->
+                val name = child.name
+                if (name.startsWith(".")) return@forEach
+                if (child.isFile && results.size < limit) {
+                    val matched = match(name, child.absolutePath, true)
+                    if (matched != null) addItem(child.absolutePath, name, child.length(), child.lastModified(), matched)
+                }
+            }
+            for (sub in PRIORITY_SCAN_SUBDIRS) {
+                val dir = File(rootDir, sub)
+                if (dir.isDirectory && dir.canRead()) queue.addLast(dir to 0)
+            }
             var scannedDirs = 0
             while (queue.isNotEmpty() && scannedDirs < MAX_FALLBACK_SCAN_DIRS && results.size < limit) {
                 val (dir, depth) = queue.removeFirst()
@@ -380,12 +430,7 @@ object MediaStoreCategory {
                     val name = child.name
                     if (name.startsWith(".")) continue
                     if (child.isDirectory) {
-                        if (depth < MAX_FALLBACK_SCAN_DEPTH &&
-                            !(depth == 0 && name.equals("Android", ignoreCase = true)) &&
-                            runCatching { child.canonicalPath == child.absolutePath }.getOrDefault(false)
-                        ) {
-                            queue.addLast(child to (depth + 1))
-                        }
+                        if (depth < MAX_FALLBACK_SCAN_DEPTH) queue.addLast(child to (depth + 1))
                     } else if (child.isFile) {
                         val rawPath = child.absolutePath
                         val matched = match(name, rawPath, true) ?: continue
@@ -401,7 +446,7 @@ object MediaStoreCategory {
             if (results.size >= limit) break
             val dirFile = File(primaryRoot, rel)
             val directChildren = dirFile.listFiles()
-            if (directChildren != null) {
+            if (!directChildren.isNullOrEmpty()) {
                 for (child in directChildren) {
                     if (!child.isFile || child.name.startsWith(".")) continue
                     val rawPath = child.absolutePath

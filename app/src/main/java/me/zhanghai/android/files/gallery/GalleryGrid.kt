@@ -43,10 +43,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -111,8 +114,19 @@ fun GalleryMediaGrid(
         var columnCount by rememberSaveable { mutableIntStateOf(defaultColumnCount) }
         // Zoomed out, the days are too small to be told apart.
         val isByMonth = columnCount > defaultColumnCount + 1
-        val entries = remember(media, isByMonth, context) {
-            buildGridEntries(media, isByMonth, context)
+        val entries by produceState(
+            initialValue = if (media.size <= 200) buildGridEntries(media, isByMonth, context) else emptyList(),
+            media,
+            isByMonth,
+            context
+        ) {
+            value = if (media.size <= 200) {
+                buildGridEntries(media, isByMonth, context)
+            } else {
+                withContext(Dispatchers.Default) {
+                    buildGridEntries(media, isByMonth, context)
+                }
+            }
         }
         val isSelecting = selectedIds.isNotEmpty()
         LazyVerticalGrid(
@@ -143,16 +157,14 @@ fun GalleryMediaGrid(
                         title = entry.title,
                         isSelecting = isSelecting,
                         isSelected = entry.media.all { it.id in selectedIds },
-                        onClick = { onSectionClick(entry.media) },
-                        modifier = Modifier.animateItem()
+                        onClick = { onSectionClick(entry.media) }
                     )
                     is GridMedia -> GalleryThumbnail(
                         media = entry.media,
                         isSelecting = isSelecting,
                         isSelected = entry.media.id in selectedIds,
                         onClick = { onMediaClick(entry.media) },
-                        onLongClick = { onMediaLongClick(entry.media) },
-                        modifier = Modifier.animateItem()
+                        onLongClick = { onMediaLongClick(entry.media) }
                     )
                 }
             }
@@ -185,7 +197,7 @@ private class GridHeader(
 
 private class GridMedia(val media: GalleryMedia, override val monthTitle: String) : GridEntry {
     override val key: Any
-        get() = media.id
+        get() = media.uri.toString()
 }
 
 private fun buildGridEntries(
@@ -258,7 +270,7 @@ private class GalleryFastScrollable(private val gridState: LazyGridState) : Fast
 }
 
 // Two fingers moving apart or together change the number of columns, without scrolling the grid.
-private fun Modifier.pinchToZoom(onZoomIn: () -> Unit, onZoomOut: () -> Unit): Modifier =
+internal fun Modifier.pinchToZoom(onZoomIn: () -> Unit, onZoomOut: () -> Unit): Modifier =
     this.then(
         Modifier.pointerInput(Unit) {
             awaitEachGesture {
@@ -362,11 +374,13 @@ private fun GalleryThumbnail(
                     .padding(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = formatDuration(media.durationMillis),
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelMedium.copy(shadow = VIDEO_LABEL_SHADOW)
-                )
+                if (media.durationMillis > 0) {
+                    Text(
+                        text = formatDuration(media.durationMillis),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium.copy(shadow = VIDEO_LABEL_SHADOW)
+                    )
+                }
                 Icon(
                     painter = painterResource(R.drawable.play_icon_white_24dp),
                     contentDescription = null,
