@@ -826,7 +826,7 @@
     <string name="settings_launcher_icon_color_title">App icon color</string>
     <string name="settings_launcher_icon_color_summary">Color of the icon on your home screen</string>
     <string name="settings_launcher_icon_change_title">Change the app icon?</string>
-    <string name="settings_launcher_icon_change_message">VFiles will close so your home screen can pick up the new icon. Open it again straight after.</string>
+    <string name="settings_launcher_icon_change_message">Files will close so your home screen can pick up the new icon. Open it again straight after.</string>
     <string name="settings_launcher_icon_change_confirm">Change and close</string>
     <string name="color_picker_dynamic_color_label">Based on wallpaper</string>
     <string name="color_picker_preset_colors_label">Other colors</string>
@@ -875,15 +875,15 @@
     <string name="file_job_progress_title">Operations in progress</string>
     <string name="settings_default_apps_title">Default apps</string>
     <string name="settings_default_apps_summary">Choose which app opens each type of file</string>
-    <string name="settings_system_file_picker_title">VFiles as the default file picker</string>
-    <string name="settings_system_file_picker_summary">Apps open VFiles to pick files, with the file picker of Android turned off</string>
+    <string name="settings_system_file_picker_title">Files as the default file picker</string>
+    <string name="settings_system_file_picker_summary">Apps open Files to pick files, with the file picker of Android turned off</string>
     <string name="settings_system_file_picker_shizuku_required">Shizuku required</string>
     <string name="settings_system_file_picker_shizuku_missing">Shizuku isn\'t running, start it to change this option</string>
     <string name="settings_system_file_picker_not_found">Android\'s file picker wasn\'t found on this device</string>
     <string name="settings_system_file_picker_confirm_title">Turn off the file picker of Android?</string>
-    <string name="settings_system_file_picker_confirm_message">Apps asking for files will open VFiles instead of the file picker of Android.\n\nNothing is uninstalled: turning this option off brings everything back as it was.</string>
+    <string name="settings_system_file_picker_confirm_message">Apps asking for files will open Files instead of the file picker of Android.\n\nNothing is uninstalled: turning this option off brings everything back as it was.</string>
     <string name="settings_system_file_picker_confirm_important_title">Important</string>
-    <string name="settings_system_file_picker_confirm_important">Turn this option off before uninstalling VFiles. Otherwise no app can pick files anymore, and some may crash. To repair that, install VFiles again and turn this option off, or run this from a computer:</string>
+    <string name="settings_system_file_picker_confirm_important">Turn this option off before uninstalling Files. Otherwise no app can pick files anymore, and some may crash. To repair that, install Files again and turn this option off, or run this from a computer:</string>
     <string name="settings_system_file_picker_confirm_note">On recent versions of Android, the photo picker stays in use, and Android may still ask which app to use.</string>
     <string name="settings_system_file_picker_confirm_action">Turn off</string>
     <string name="settings_system_file_picker_shizuku_title">Shizuku is needed</string>
@@ -927,9 +927,9 @@
     <string name="settings_backup_restore_password_message">All the current settings will be replaced, and the app will restart.</string>
     <string name="settings_backup_create_success">Settings backed up</string>
     <string name="settings_backup_create_error">Unable to save the backup</string>
-    <string name="settings_backup_restore_error_file">This file isn\'t a VFiles backup</string>
+    <string name="settings_backup_restore_error_file">This file isn\'t a Files backup</string>
     <string name="settings_backup_restore_error_password">Wrong password, or damaged file</string>
-    <string name="settings_backup_restore_error_version">This backup comes from a newer version of VFiles</string>
+    <string name="settings_backup_restore_error_version">This backup comes from a newer version of Files</string>
     <string name="settings_backup_restore_error_jobs">Wait for the file operations to finish</string>
 
     <string name="about_title">About</string>
@@ -1277,6 +1277,9 @@
     <string name="video_player_speed_2x_hint">2.0x speed</string>
     <string name="video_player_brightness">Brightness</string>
     <string name="video_player_volume">Volume</string>
+    <string name="video_player_loop_single">Loop video</string>
+    <string name="video_player_loop_on">Single loop on</string>
+    <string name="video_player_loop_off">Single loop off</string>
     <string name="settings_video_auto_play_title">Auto-play videos</string>
     <string name="settings_video_auto_play_summary">Start playback automatically when opening a video</string>
     <string name="settings_category_appearance_title">Appearance</string>

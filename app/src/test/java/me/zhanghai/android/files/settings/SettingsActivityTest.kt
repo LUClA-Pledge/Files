@@ -91,7 +91,7 @@ class SettingsActivityTest {
     @Test
     fun copiesCommandOfFilePickerWithoutShizuku() {
         installFilePicker()
-        composeTestRule.onNodeWithText("VFiles as the default file picker")
+        composeTestRule.onNodeWithText("Files as the default file picker")
             .performScrollTo().performClick()
         composeTestRule.onNodeWithText("Copy").performClick()
         assertEquals(

@@ -111,6 +111,11 @@ fun rememberVideoPlayer(uri: Uri): ExoPlayer {
             setMediaItem(MediaItem.fromUri(uri))
             prepare()
             playWhenReady = Settings.VIDEO_AUTO_PLAY.value
+            repeatMode = if (Settings.VIDEO_LOOP.value) {
+                Player.REPEAT_MODE_ONE
+            } else {
+                Player.REPEAT_MODE_OFF
+            }
         }
     }
     DisposableEffect(player) { onDispose { player.release() } }
@@ -158,6 +163,9 @@ fun VideoPlayer(
     }
     var playbackSpeed by remember(player) { mutableFloatStateOf(1f) }
     var scaleModeIndex by remember(player) { mutableIntStateOf(0) }
+    var isLooping by remember(player) {
+        mutableStateOf(player.repeatMode == Player.REPEAT_MODE_ONE)
+    }
     var isUserInteracting by remember { mutableStateOf(false) }
     var hudState by remember { mutableStateOf<PlayerGestureHud?>(null) }
     var transientHudNonce by remember { mutableIntStateOf(0) }
@@ -181,6 +189,10 @@ fun VideoPlayer(
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+            }
+
+            override fun onRepeatModeChanged(repeatMode: Int) {
+                isLooping = repeatMode == Player.REPEAT_MODE_ONE
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -220,6 +232,8 @@ fun VideoPlayer(
     val brightnessLabel = stringResource(R.string.video_player_brightness)
     val volumeLabel = stringResource(R.string.video_player_volume)
     val speed2xLabel = stringResource(R.string.video_player_speed_2x_hint)
+    val loopOnLabel = stringResource(R.string.video_player_loop_on)
+    val loopOffLabel = stringResource(R.string.video_player_loop_off)
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val ratio = videoAspectRatio
@@ -471,6 +485,25 @@ fun VideoPlayer(
                         else -> stringResource(R.string.video_player_scale_fit)
                     },
                     onCycleScale = { scaleModeIndex = (scaleModeIndex + 1) % 3 },
+                    isLooping = isLooping,
+                    onToggleLoop = {
+                        val next = !isLooping
+                        isLooping = next
+                        Settings.VIDEO_LOOP.putValue(next)
+                        player.repeatMode = if (next) {
+                            Player.REPEAT_MODE_ONE
+                        } else {
+                            Player.REPEAT_MODE_OFF
+                        }
+                        if (next && player.playbackState == Player.STATE_ENDED) {
+                            player.seekTo(0)
+                            player.play()
+                        }
+                        hudState = PlayerGestureHud.QuickAction(
+                            if (next) loopOnLabel else loopOffLabel
+                        )
+                        transientHudNonce++
+                    },
                     onToggleOrientation = onToggleOrientation,
                     onSeekingChange = { seeking -> isUserInteracting = seeking }
                 )
@@ -560,6 +593,8 @@ private fun VideoControls(
     onCycleSpeed: () -> Unit,
     scaleLabel: String,
     onCycleScale: () -> Unit,
+    isLooping: Boolean,
+    onToggleLoop: () -> Unit,
     onToggleOrientation: (() -> Unit)?,
     onSeekingChange: (Boolean) -> Unit
 ) {
@@ -664,6 +699,28 @@ private fun VideoControls(
                 CompactBarChip(text = "${playbackSpeed}x", onClick = onCycleSpeed)
                 Spacer(modifier = Modifier.width(4.dp))
                 CompactBarChip(text = scaleLabel, onClick = onCycleScale)
+                Spacer(modifier = Modifier.width(2.dp))
+                IconButton(
+                    onClick = onToggleLoop,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .then(
+                            if (isLooping) {
+                                Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.White.copy(alpha = 0.22f))
+                            } else {
+                                Modifier
+                            }
+                        )
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.repeat_one_icon_white_24dp),
+                        contentDescription = stringResource(R.string.video_player_loop_single),
+                        modifier = Modifier.size(20.dp),
+                        tint = if (isLooping) Color.White else Color.White.copy(alpha = 0.5f)
+                    )
+                }
                 if (onToggleOrientation != null) {
                     Spacer(modifier = Modifier.width(2.dp))
                     IconButton(

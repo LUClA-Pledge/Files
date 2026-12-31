@@ -97,6 +97,8 @@
     <bool name="pref_default_value_html_viewer_fullscreen">true</bool>
     <string name="pref_key_video_auto_play">key_video_auto_play</string>
     <bool name="pref_default_value_video_auto_play">true</bool>
+    <string name="pref_key_video_loop">key_video_loop</string>
+    <bool name="pref_default_value_video_loop">false</bool>
     <string name="pref_key_pdf_night_mode">key_pdf_night_mode</string>
     <!-- Index of PdfNightMode.OFF. -->
     <string name="pref_default_value_pdf_night_mode">0</string>

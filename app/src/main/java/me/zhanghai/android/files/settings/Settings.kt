@@ -297,6 +297,12 @@ object Settings {
             R.bool.pref_default_value_video_auto_play
         )
 
+    val VIDEO_LOOP: Setting<Boolean> =
+        BooleanSetting(
+            R.string.pref_key_video_loop,
+            R.bool.pref_default_value_video_loop
+        )
+
     val PDF_NIGHT_MODE: Setting<PdfNightMode> =
         EnumSetting(
             R.string.pref_key_pdf_night_mode,
