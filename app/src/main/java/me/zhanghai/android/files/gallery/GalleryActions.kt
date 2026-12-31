@@ -73,12 +73,13 @@ fun rememberGalleryMediaDeleter(onDeleted: () -> Unit): (List<GalleryMedia>) -> 
             onConfirm = {
                 FileJobService.delete(media.map { it.path }, context)
                 currentOnDeleted()
+                Gallery.reload()
             },
             onDismissRequest = { mediaToDelete = null }
         )
     }
     return { media ->
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && media.all { it.uri.authority == MediaStore.AUTHORITY }) {
             val request = MediaStore.createTrashRequest(
                 context.contentResolver, media.map { it.uri }, true
             )

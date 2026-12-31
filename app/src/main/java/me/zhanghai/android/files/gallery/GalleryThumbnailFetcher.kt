@@ -8,6 +8,7 @@ package me.zhanghai.android.files.gallery
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.os.Build
+import android.provider.MediaStore
 import android.util.Size
 import androidx.core.graphics.drawable.toDrawable
 import coil3.ImageLoader
@@ -44,7 +45,7 @@ class GalleryThumbnailFetcher(
 ) : Fetcher {
     override suspend fun fetch(): FetchResult? {
         val contentResolver = context.contentResolver
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && data.uri.authority == MediaStore.AUTHORITY) {
             val width = options.size.width.pxOrElse { DEFAULT_SIZE }
             val height = options.size.height.pxOrElse { DEFAULT_SIZE }
             // Failures are returned rather than thrown, which would crash the thread of the signal.
