@@ -7,7 +7,6 @@ package me.zhanghai.android.files.provider.sftp.client
 
 import java8.nio.channels.SeekableByteChannel
 import me.zhanghai.android.files.provider.common.LocalWatchService
-import me.zhanghai.android.files.provider.common.NotifyEntryModifiedSeekableByteChannel
 import me.zhanghai.android.files.util.closeSafe
 import net.schmizz.keepalive.KeepAliveProvider
 import net.schmizz.keepalive.KeepAliveRunner
@@ -38,6 +37,8 @@ import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java8.nio.file.Path as Java8Path
 
 object Client {
@@ -48,8 +49,31 @@ object Client {
         val sshClient: SSHClient,
         val sftpClient: SFTPClient
     ) : Closeable {
-        val isUsable: Boolean
+        private val activeChannels = AtomicInteger(0)
+        private val retired = AtomicBoolean(false)
+
+        val isConnected: Boolean
             get() = sshClient.isConnected && sftpClient.sftpEngine.subsystem.isOpen
+
+        val isUsable: Boolean
+            get() = !retired.get() && isConnected
+
+        fun acquireChannel() {
+            activeChannels.incrementAndGet()
+        }
+
+        fun releaseChannel() {
+            if (activeChannels.decrementAndGet() == 0 && retired.get()) {
+                closeSafe()
+            }
+        }
+
+        fun retire(forceClose: Boolean = false) {
+            retired.set(true)
+            if (forceClose || activeChannels.get() == 0 || !isConnected) {
+                closeSafe()
+            }
+        }
 
         override fun close() {
             sftpClient.closeSafe()
@@ -74,12 +98,14 @@ object Client {
         }
     }
 
-    internal fun IOException.isConnectionBroken(): Boolean =
-        this !is SFTPException ||
+    internal fun IOException.isConnectionBroken(): Boolean {
+        if (isCancellationOrInterrupt()) return false
+        return this !is SFTPException ||
             statusCode == Response.StatusCode.UNKNOWN ||
             generateSequence<Throwable>(this) { it.cause }.any {
                 it is TimeoutException || it is SocketTimeoutException || it is TransportException
             }
+    }
 
     internal fun Throwable.isCancellationOrInterrupt(): Boolean =
         Thread.currentThread().isInterrupted || generateSequence(this) { it.cause }.any { cause ->
@@ -161,11 +187,21 @@ object Client {
         attributes: FileAttributes
     ): SeekableByteChannel {
         val (file, managed) = openWithManaged(path, flags, attributes)
-        return NotifyEntryModifiedSeekableByteChannel(
-            FileByteChannel(file, flags.contains(OpenMode.APPEND)) {
-                invalidateClient(path.authority, managed)
-            },
-            path as Java8Path
+        val isWritable = flags.contains(OpenMode.WRITE) || flags.contains(OpenMode.APPEND)
+        if (isWritable && flags.contains(OpenMode.CREAT)) {
+            LocalWatchService.onEntryCreated(path as Java8Path)
+        }
+        managed.acquireChannel()
+        return FileByteChannel(
+            file = file,
+            isAppend = flags.contains(OpenMode.APPEND),
+            onConnectionBroken = { invalidateClient(path.authority, managed) },
+            onClosed = {
+                managed.releaseChannel()
+                if (isWritable) {
+                    LocalWatchService.onEntryModified(path as Java8Path)
+                }
+            }
         )
     }
 
@@ -310,7 +346,15 @@ object Client {
         val engine = client.sftpEngine
         val request = engine.newExtendedRequest("statvfs@openssh.com")
             .putString(remotePath.ifEmpty { "/" })
-        val response = engine.request(request).retrieve(8L, TimeUnit.SECONDS)
+        val response = try {
+            engine.request(request).retrieve(8L, TimeUnit.SECONDS)
+        } catch (e: SFTPException) {
+            if (generateSequence<Throwable>(e) { it.cause }.any { it is TimeoutException } &&
+                engine.subsystem.isOpen) {
+                return null
+            }
+            throw e
+        }
         if (response.type != PacketType.EXTENDED_REPLY) {
             return null
         }
@@ -406,18 +450,22 @@ object Client {
         val targetId = SftpHostKeyStore.hostKeyId(host, port)
         for (authority in clients.keys.toList()) {
             if (SftpHostKeyStore.hostKeyId(authority.host, authority.port) == targetId) {
-                invalidateClient(authority)
+                invalidateClient(authority, forceClose = true)
             }
         }
     }
 
-    private fun invalidateClient(authority: Authority, expected: ManagedClient? = null) {
+    private fun invalidateClient(
+        authority: Authority,
+        expected: ManagedClient? = null,
+        forceClose: Boolean = false
+    ) {
         val removed = if (expected != null) {
             if (clients.remove(authority, expected)) expected else null
         } else {
             clients.remove(authority)
         }
-        removed?.closeSafe()
+        removed?.retire(forceClose = forceClose)
     }
 
     @Throws(ClientException::class)
@@ -430,7 +478,7 @@ object Client {
             clients[authority]?.let { existing ->
                 if (existing.isUsable) return existing to true
                 clients.remove(authority, existing)
-                existing.closeSafe()
+                existing.retire()
             }
             val authentication = authenticator.getAuthentication(authority)
                 ?: throw ClientException("No authentication found for $authority")

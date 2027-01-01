@@ -58,11 +58,19 @@ class FileByteChannel(
                 val outputStream = sequentialWriteOutputStream
                     ?: resource.putCompat().also { sequentialWriteOutputStream = it }
                 val remaining = source.remaining()
-                // I don't think we are using native or read-only ByteBuffer, so just call array()
-                // here.
-                outputStream.write(
-                    source.array(), source.arrayOffset() + source.position(), remaining
-                )
+                if (source.hasArray()) {
+                    outputStream.write(
+                        source.array(), source.arrayOffset() + source.position(), remaining
+                    )
+                    source.position(source.position() + remaining)
+                } else {
+                    val buffer = ByteArray(remaining.coerceAtMost(DEFAULT_BUFFER_SIZE))
+                    while (source.hasRemaining()) {
+                        val chunkSize = source.remaining().coerceAtMost(buffer.size)
+                        source.get(buffer, 0, chunkSize)
+                        outputStream.write(buffer, 0, chunkSize)
+                    }
+                }
                 nextSequentialWritePosition += remaining
             }
         }

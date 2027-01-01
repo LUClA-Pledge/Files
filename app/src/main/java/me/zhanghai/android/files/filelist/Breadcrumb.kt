@@ -53,6 +53,7 @@ fun Breadcrumb(
     isReadOnly: Boolean,
     onNavigateTo: (Path) -> Unit,
     onCopyPath: (Path) -> Unit,
+    onCopyRelativePath: (Path) -> Unit,
     onOpenInNewTab: ((Path) -> Unit)? = null,
     onOpenInNewTask: (Path) -> Unit,
     modifier: Modifier = Modifier,
@@ -132,10 +133,17 @@ fun Breadcrumb(
                     ) { dismiss ->
                         SheetItem(
                             R.drawable.copy_path_icon_control_normal_24dp,
-                            stringResource(R.string.file_list_breadcrumb_action_copy_path)
+                            stringResource(R.string.file_list_action_copy_absolute_path)
                         ) {
                             dismiss()
                             onCopyPath(path)
+                        }
+                        SheetItem(
+                            R.drawable.copy_path_icon_control_normal_24dp,
+                            stringResource(R.string.file_list_action_copy_relative_path)
+                        ) {
+                            dismiss()
+                            onCopyRelativePath(path)
                         }
                         if (onOpenInNewTab != null) {
                             SheetItem(

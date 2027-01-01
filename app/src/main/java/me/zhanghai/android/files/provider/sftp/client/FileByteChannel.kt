@@ -17,6 +17,7 @@ import net.schmizz.sshj.sftp.RemoteFileAccessor
 import net.schmizz.sshj.sftp.Response
 import net.schmizz.sshj.sftp.SFTPException
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.channels.AsynchronousCloseException
@@ -29,7 +30,8 @@ import java.util.concurrent.TimeoutException
 class FileByteChannel(
     private val file: RemoteFile,
     isAppend: Boolean,
-    private val onConnectionBroken: () -> Unit = {}
+    private val onConnectionBroken: () -> Unit = {},
+    private val onClosed: () -> Unit = {}
 ) : AbstractFileByteChannel(isAppend) {
     override fun onReadAsync(position: Long, size: Int, timeoutMillis: Long): Future<ByteBuffer> =
         try {
@@ -67,17 +69,27 @@ class FileByteChannel(
     override fun onWrite(position: Long, source: ByteBuffer) {
         // Split writes into 32 KiB chunks so SSH_FXP_WRITE packets never exceed OpenSSH's
         // 256 KiB max packet limit.
-        val array = source.array()
-        val arrayOffset = source.arrayOffset()
         var currentPosition = position
         try {
-            while (source.hasRemaining()) {
-                val chunkSize = source.remaining().coerceAtMost(MAX_WRITE_CHUNK_SIZE)
-                file.write(
-                    currentPosition, array, arrayOffset + source.position(), chunkSize
-                )
-                source.position(source.position() + chunkSize)
-                currentPosition += chunkSize
+            if (source.hasArray()) {
+                val array = source.array()
+                val arrayOffset = source.arrayOffset()
+                while (source.hasRemaining()) {
+                    val chunkSize = source.remaining().coerceAtMost(MAX_WRITE_CHUNK_SIZE)
+                    file.write(
+                        currentPosition, array, arrayOffset + source.position(), chunkSize
+                    )
+                    source.position(source.position() + chunkSize)
+                    currentPosition += chunkSize
+                }
+            } else {
+                val buffer = ByteArray(source.remaining().coerceAtMost(MAX_WRITE_CHUNK_SIZE))
+                while (source.hasRemaining()) {
+                    val chunkSize = source.remaining().coerceAtMost(buffer.size)
+                    source.get(buffer, 0, chunkSize)
+                    file.write(currentPosition, buffer, 0, chunkSize)
+                    currentPosition += chunkSize
+                }
             }
         } catch (e: IOException) {
             throw e.maybeToSpecificException()
@@ -107,9 +119,16 @@ class FileByteChannel(
                 setClosed()
                 AsynchronousCloseException().apply { initCause(this@maybeToSpecificException) }
             }
-            findCauseByClass<InterruptedException>() != null -> {
+            Thread.currentThread().isInterrupted ||
+                this is ClosedByInterruptException ||
+                (this is InterruptedIOException && this !is SocketTimeoutException) ||
+                findCauseByClass<InterruptedException>() != null -> {
                 closeSafe()
-                ClosedByInterruptException().apply { initCause(this@maybeToSpecificException) }
+                if (this is ClosedByInterruptException) {
+                    this
+                } else {
+                    ClosedByInterruptException().apply { initCause(this@maybeToSpecificException) }
+                }
             }
             this !is SFTPException || statusCode == Response.StatusCode.UNKNOWN -> {
                 onConnectionBroken()
@@ -133,6 +152,8 @@ class FileByteChannel(
             }
         } catch (e: IOException) {
             throw e.maybeToSpecificException()
+        } finally {
+            onClosed()
         }
     }
 

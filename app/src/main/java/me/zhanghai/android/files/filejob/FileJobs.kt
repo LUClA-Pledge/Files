@@ -339,6 +339,8 @@ private fun FileJob.scan(
 private fun FileJob.getErrorMessage(e: IOException): String =
     if (e.findCauseByClass<SyscallException>()?.errno == OsConstants.ENOSPC) {
         getString(R.string.file_job_error_no_space)
+    } else if (e.message.isNullOrEmpty() && e.cause != null) {
+        "$e: ${e.cause}"
     } else {
         e.toString()
     }

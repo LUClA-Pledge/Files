@@ -32,7 +32,7 @@ class WriteArchive @Throws(ArchiveException::class) constructor(
     init {
         var successful = false
         try {
-            Archive.writeSetBytesPerBlock(archive, DEFAULT_BUFFER_SIZE)
+            Archive.writeSetBytesPerBlock(archive, 32 * 1024)
             Archive.writeSetBytesInLastBlock(archive, 1)
             Archive.writeSetFormat(archive, format)
             Archive.writeAddFilter(archive, filter)

@@ -743,6 +743,7 @@ private fun FileListScaffold(
                                 isReadOnly = isTelevision,
                                 onNavigateTo = controller::navigateTo,
                                 onCopyPath = controller::copyPath,
+                                onCopyRelativePath = controller::copyRelativePath,
                                 onOpenInNewTab =
                                     if (pickOptions == null) controller::openInNewTab else null,
                                 onOpenInNewTask = controller::openInNewTask,

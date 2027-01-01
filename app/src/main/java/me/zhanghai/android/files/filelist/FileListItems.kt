@@ -105,6 +105,7 @@ interface FileItemActions {
     fun showCreateArchiveDialog(file: FileItem)
     fun shareFile(file: FileItem)
     fun copyPath(file: FileItem)
+    fun copyRelativePath(file: FileItem)
     fun toggleBookmark(file: FileItem)
     fun createShortcut(file: FileItem)
     fun showPropertiesDialog(file: FileItem)
@@ -694,7 +695,11 @@ private fun FileItemMenuItems(
     )
     Item(
         R.drawable.copy_path_icon_control_normal_24dp,
-        stringResource(R.string.file_item_action_copy_path), actions::copyPath
+        stringResource(R.string.file_list_action_copy_absolute_path), actions::copyPath
+    )
+    Item(
+        R.drawable.copy_path_icon_control_normal_24dp,
+        stringResource(R.string.file_list_action_copy_relative_path), actions::copyRelativePath
     )
     MenuDivider()
     if (file.attributes.isDirectory) {

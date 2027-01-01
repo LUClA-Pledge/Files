@@ -367,6 +367,10 @@ class FileListController(
         clipboardManager.copyText(path.toUserFriendlyString(), activity)
     }
 
+    fun copyRelativePath(path: Path) {
+        clipboardManager.copyText(path.toRelativePathString(), activity)
+    }
+
     fun toggleShowHiddenFiles() {
         Settings.FILE_LIST_SHOW_HIDDEN_FILES.putValue(
             !Settings.FILE_LIST_SHOW_HIDDEN_FILES.value
@@ -379,6 +383,10 @@ class FileListController(
 
     fun copyCurrentPath() {
         copyPath(currentPath)
+    }
+
+    fun copyCurrentRelativePath() {
+        copyRelativePath(currentPath)
     }
 
     val canOpenInTerminal: Boolean
@@ -826,6 +834,10 @@ class FileListController(
 
     override fun copyPath(file: FileItem) {
         copyPath(file.path)
+    }
+
+    override fun copyRelativePath(file: FileItem) {
+        copyRelativePath(file.path)
     }
 
     override fun toggleBookmark(file: FileItem) {

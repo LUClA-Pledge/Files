@@ -22,6 +22,9 @@ import java8.nio.file.attribute.FileTime
 import java8.nio.file.attribute.UserPrincipalLookupService
 import java8.nio.file.spi.FileSystemProvider
 import me.zhanghai.android.files.app.CrashReporter
+import me.zhanghai.android.files.filelist.toLinuxRelativePathString
+import me.zhanghai.android.files.filelist.toRelativePathString
+import me.zhanghai.android.files.filelist.toUserFriendlyString
 import me.zhanghai.android.files.provider.archive.archiver.ArchiveReader
 import me.zhanghai.android.files.provider.archive.archiver.SevenZipArchiveReader
 import me.zhanghai.android.files.provider.clouddrive.CloudDriveFileSystemProvider
@@ -29,13 +32,18 @@ import me.zhanghai.android.files.provider.clouddrive.TianyiBackend
 import me.zhanghai.android.files.provider.common.ForeignCopyMove
 import me.zhanghai.android.files.provider.gdrive.GoogleDriveFileSystemProvider
 import me.zhanghai.android.files.provider.s3.S3FileSystemProvider
+import me.zhanghai.android.files.provider.sftp.client.Authority as SftpAuthority
 import me.zhanghai.android.files.provider.sftp.client.Client as SftpClient
 import me.zhanghai.android.files.provider.sftp.client.ClientException
+import me.zhanghai.android.files.provider.sftp.client.FileByteChannel as SftpFileByteChannel
 import me.zhanghai.android.files.provider.sftp.client.PasswordAuthentication
 import me.zhanghai.android.files.provider.sftp.client.SftpHostKeyChangedException
 import me.zhanghai.android.files.provider.sftp.client.SftpHostKeyStore
+import me.zhanghai.android.files.provider.sftp.createSftpRootPath
 import me.zhanghai.android.files.test.AppProviderRule
 import me.zhanghai.android.files.viewer.web.resolveSafeSiblingPath
+import net.schmizz.sshj.sftp.RemoteFile
+import net.schmizz.sshj.sftp.SFTPException
 import net.schmizz.sshj.transport.TransportException
 import net.schmizz.sshj.userauth.UserAuthException
 import net.schmizz.sshj.userauth.method.AuthKeyboardInteractive
@@ -58,6 +66,7 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
 import java.net.URI
+import java.nio.ByteBuffer
 import java.security.KeyPairGenerator
 import java.time.Instant
 
@@ -101,6 +110,123 @@ class SecurityAndDataSafetyTest {
         assertTrue(reloaded.clearHostKey("nas.example.com", 22))
         assertNull(reloaded.getTrustedRecord("nas.example.com", 22))
         assertTrue(reloaded.verifyOrTrust("nas.example.com", 22, "ssh-ed25519", "SHA256:NEW2222"))
+    }
+
+    private class RecordingRemoteFile : RemoteFile(null, "", ByteArray(0)) {
+        lateinit var written: MutableList<Pair<Long, ByteArray>>
+
+        override fun write(fileOffset: Long, data: ByteArray, off: Int, len: Int) {
+            assertTrue("Chunk exceeds 32 KiB: $len", len <= 32 * 1024)
+            written += fileOffset to data.copyOfRange(off, off + len)
+        }
+
+        override fun close() {}
+    }
+
+    @Test
+    fun sftpFileByteChannelWritesDirectAndHeapByteBuffersInChunks() {
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
+            .apply { isAccessible = true }
+        val unsafe = unsafeField.get(null) as sun.misc.Unsafe
+        val written = mutableListOf<Pair<Long, ByteArray>>()
+        val remoteFile = (unsafe.allocateInstance(RecordingRemoteFile::class.java) as RecordingRemoteFile)
+            .apply { this.written = written }
+        val payload = ByteArray(70_000) { (it % 251).toByte() }
+        val directBuffer = ByteBuffer.allocateDirect(payload.size).apply {
+            put(payload)
+            flip()
+        }
+        assertFalse(directBuffer.hasArray())
+
+        val heapPayload = byteArrayOf(1, 2, 3, 4, 5)
+        val slicedHeap = ByteBuffer.wrap(byteArrayOf(9, 9) + heapPayload).apply {
+            position(2)
+        }.slice()
+
+        SftpFileByteChannel(remoteFile, isAppend = false).use { channel ->
+            assertEquals(payload.size, channel.write(directBuffer))
+            assertEquals(payload.size, directBuffer.position())
+            assertEquals(heapPayload.size, channel.write(slicedHeap))
+            assertEquals(heapPayload.size, slicedHeap.position())
+            assertEquals((payload.size + heapPayload.size).toLong(), channel.position())
+        }
+
+        val expected = payload + heapPayload
+        var expectedOffset = 0L
+        val actual = ByteArray(expected.size)
+        for ((offset, chunk) in written) {
+            assertEquals(expectedOffset, offset)
+            chunk.copyInto(actual, destinationOffset = offset.toInt())
+            expectedOffset += chunk.size
+        }
+        assertEquals(expected.size.toLong(), expectedOffset)
+        assertTrue(expected.contentEquals(actual))
+    }
+
+    @Test
+    fun sftpCancellationDoesNotMarkConnectionBrokenOrKillChannel() {
+        with(SftpClient) {
+            assertFalse(SFTPException(InterruptedException("cancelled")).isConnectionBroken())
+            assertFalse(InterruptedIOException("cancelled").isConnectionBroken())
+            assertTrue(SocketTimeoutException("read timed out").isConnectionBroken())
+            assertTrue(TransportException("broken").isConnectionBroken())
+        }
+
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
+            .apply { isAccessible = true }
+        val unsafe = unsafeField.get(null) as sun.misc.Unsafe
+        val remoteFile = unsafe.allocateInstance(InterruptingRemoteFile::class.java) as InterruptingRemoteFile
+        var brokenCalls = 0
+        var closedCalls = 0
+        val channel = SftpFileByteChannel(
+            file = remoteFile,
+            isAppend = false,
+            onConnectionBroken = { brokenCalls++ },
+            onClosed = { closedCalls++ }
+        )
+        try {
+            channel.write(ByteBuffer.wrap(byteArrayOf(1, 2, 3)))
+            fail("Expected ClosedByInterruptException")
+        } catch (_: java.nio.channels.ClosedByInterruptException) {
+            // Expected
+        }
+        assertEquals(0, brokenCalls)
+        assertEquals(1, closedCalls)
+    }
+
+    private class InterruptingRemoteFile : RemoteFile(null, "", ByteArray(0)) {
+        override fun write(fileOffset: Long, data: ByteArray, off: Int, len: Int) {
+            throw InterruptedIOException("cancelled")
+        }
+
+        override fun close() {}
+    }
+
+    @Test
+    fun copyPathFormatsAbsoluteAndRelativeForLocalAndSftp() {
+        val volumes = listOf("/storage/emulated/0", "/storage/1234-5678")
+        assertEquals(
+            "Download/a.txt",
+            Paths.get("/storage/emulated/0/Download/a.txt").toLinuxRelativePathString(volumes)
+        )
+        assertEquals(
+            "Movies/b.mp4",
+            Paths.get("/storage/1234-5678/Movies/b.mp4").toLinuxRelativePathString(volumes)
+        )
+        assertEquals(
+            "/",
+            Paths.get("/storage/emulated/0").toLinuxRelativePathString(volumes)
+        )
+        assertEquals(
+            "storage/emulated/00/a.txt",
+            Paths.get("/storage/emulated/00/a.txt").toLinuxRelativePathString(volumes)
+        )
+
+        val sftpPath = SftpAuthority("1.2.3.4", 22, "root")
+            .createSftpRootPath()
+            .resolve("home/docs/a.txt")
+        assertEquals("sftp://root@1.2.3.4/home/docs/a.txt", sftpPath.toUserFriendlyString())
+        assertEquals("/home/docs/a.txt", sftpPath.toRelativePathString())
     }
 
     @Test

@@ -558,8 +558,11 @@ fun FileListOverflowMenu(
         Item(R.drawable.share_icon_control_normal_24dp, R.string.share) {
             controller.shareCurrentDirectory()
         }
-        Item(R.drawable.copy_icon_control_normal_24dp, R.string.file_list_action_copy_path) {
+        Item(R.drawable.copy_icon_control_normal_24dp, R.string.file_list_action_copy_absolute_path) {
             controller.copyCurrentPath()
+        }
+        Item(R.drawable.copy_icon_control_normal_24dp, R.string.file_list_action_copy_relative_path) {
+            controller.copyCurrentRelativePath()
         }
         Item(
             R.drawable.terminal_icon_control_normal_24dp,
