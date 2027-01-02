@@ -58,6 +58,6 @@
 -keep class net.sf.sevenzipjbinding.** { *; }
 
 # WebView JS bridge
--keepclassmembers class * {
+-keepclassmembers class me.zhanghai.android.files.storage.CloudAuthJsBridge {
     @android.webkit.JavascriptInterface <methods>;
 }
