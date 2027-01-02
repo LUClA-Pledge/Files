@@ -281,4 +281,21 @@ print(2)</code></pre>
         assertTrue("Must separate numeric table cells with tab, got:\n$plain", plain.contains("12\t34"))
         assertTrue("Must separate numeric table cells with tab, got:\n$plain", plain.contains("56\t78"))
     }
+
+    @Test
+    fun htmlToPlainText_preservesLeadingCodeIndentationAndSparseEdgeTableCells() {
+        val codeHtml = "<html><body><pre><code>    a()\n    b()</code></pre></body></html>"
+        assertEquals("    a()\n    b()", XhtmlSanitizer.htmlToPlainText(codeHtml))
+
+        val sparseTableHtml = """
+            <html><body>
+            <table>
+              <tr><td></td><td>34</td></tr>
+              <tr><td>56</td><td></td></tr>
+            </table>
+            </body></html>
+        """.trimIndent()
+        val tablePlain = XhtmlSanitizer.htmlToPlainText(sparseTableHtml)
+        assertEquals("\t34\n56\t", tablePlain)
+    }
 }

@@ -197,8 +197,12 @@ $bodyHtml
                             if (preDepth > 0) {
                                 sb.append(text)
                             } else {
-                                val collapsed = text.replace(Regex("[\\t\\r\\n]+"), " ")
-                                if (collapsed.isNotBlank() || (collapsed.isNotEmpty() && sb.isNotEmpty() && !sb.last().isWhitespace())) {
+                                var collapsed = text.replace(Regex("[\\t\\r\\n]+"), " ")
+                                val atLineOrCellStart = sb.isEmpty() || sb.last() == '\n' || sb.last() == '\t'
+                                if (atLineOrCellStart) {
+                                    collapsed = collapsed.trimStart(' ')
+                                }
+                                if (collapsed.isNotBlank() || (collapsed.isNotEmpty() && !atLineOrCellStart && sb.last() != ' ')) {
                                     sb.append(collapsed)
                                 }
                             }
@@ -237,10 +241,10 @@ $bodyHtml
             },
             body
         )
+        // Preserve leading indentation in code blocks and leading/trailing tabs in sparse tables;
+        // only trim trailing regular spaces on non-pre lines and leading/trailing blank newlines.
         return sb.toString()
-            .lines()
-            .joinToString("\n") { it.trimEnd() }
             .replace(Regex("\n{3,}"), "\n\n")
-            .trim()
+            .trim('\n', '\r')
     }
 }

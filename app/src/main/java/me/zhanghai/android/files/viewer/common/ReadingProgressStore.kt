@@ -119,23 +119,8 @@ object ReadingProgressStore {
         writeJson(context, PREFIX_EPUB + key, json)
     }
 
-    fun getEpubBookmarks(context: Context, path: Path?, uri: Uri?): List<EpubBookmark> {
-        val key = documentKey(path, uri) ?: return emptyList()
-        val fullKey = PREFIX_EPUB_BOOKMARKS + key
-        val bmPrefs = bookmarkPrefs(context)
-        var raw = bmPrefs.getString(fullKey, null)
-        if (raw == null) {
-            val legacyPrefs = prefs(context)
-            val legacyRaw = legacyPrefs.getString(fullKey, null)
-            if (legacyRaw != null) {
-                val migrated = bmPrefs.edit().putString(fullKey, legacyRaw).commit()
-                if (migrated) {
-                    legacyPrefs.edit { remove(fullKey) }
-                }
-                raw = legacyRaw
-            }
-        }
-        if (raw == null) return emptyList()
+    private fun parseBookmarksJson(raw: String?): List<EpubBookmark> {
+        if (raw.isNullOrBlank()) return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             buildList(arr.length()) {
@@ -154,8 +139,7 @@ object ReadingProgressStore {
         }.getOrDefault(emptyList())
     }
 
-    fun saveEpubBookmarks(context: Context, path: Path?, uri: Uri?, bookmarks: List<EpubBookmark>) {
-        val key = documentKey(path, uri) ?: return
+    private fun encodeBookmarksJson(bookmarks: List<EpubBookmark>): String {
         val arr = JSONArray()
         for (bm in bookmarks) {
             arr.put(
@@ -166,8 +150,41 @@ object ReadingProgressStore {
                     .put("createdAt", bm.createdAt)
             )
         }
+        return arr.toString()
+    }
+
+    fun getEpubBookmarks(context: Context, path: Path?, uri: Uri?): List<EpubBookmark> {
+        val key = documentKey(path, uri) ?: return emptyList()
+        val fullKey = PREFIX_EPUB_BOOKMARKS + key
+        val bmPrefs = bookmarkPrefs(context)
+        val currentList = parseBookmarksJson(bmPrefs.getString(fullKey, null))
+
+        val legacyPrefs = prefs(context)
+        val legacyRaw = legacyPrefs.getString(fullKey, null)
+        if (legacyRaw != null) {
+            val legacyList = parseBookmarksJson(legacyRaw)
+            val seen = HashSet<Triple<Int, Int, Long>>()
+            val merged = ArrayList<EpubBookmark>(currentList.size + legacyList.size)
+            for (bm in currentList + legacyList) {
+                val dedupKey = Triple(bm.chapterIndex, (bm.fraction * 10000f).toInt(), bm.createdAt)
+                if (seen.add(dedupKey)) {
+                    merged += bm
+                }
+            }
+            merged.sortByDescending { it.createdAt }
+            val migrated = bmPrefs.edit().putString(fullKey, encodeBookmarksJson(merged)).commit()
+            if (migrated) {
+                legacyPrefs.edit { remove(fullKey) }
+            }
+            return merged
+        }
+        return currentList
+    }
+
+    fun saveEpubBookmarks(context: Context, path: Path?, uri: Uri?, bookmarks: List<EpubBookmark>) {
+        val key = documentKey(path, uri) ?: return
         bookmarkPrefs(context).edit {
-            putString(PREFIX_EPUB_BOOKMARKS + key, arr.toString())
+            putString(PREFIX_EPUB_BOOKMARKS + key, encodeBookmarksJson(bookmarks))
         }
     }
 
