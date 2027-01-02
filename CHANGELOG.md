@@ -1,5 +1,10 @@
 # Changelog
 
+## 🚀 v2.1.1 (Unreleased)
+
+### 🐛 Fixed
+- **Cut, copy, delete and the other actions on selected files** can be reached with the remote of a TV, and the focus goes back to the files afterwards.
+
 ## 🚀 v2.1.0 (2026-12-18)
 
 A sidebar arranged freely, with a live preview, a neutral header option and a shorter path on request.

@@ -466,7 +466,7 @@ fun FileListScreen(controller: FileListController, viewModel: FileListViewModel)
                     }
                 },
                 // The focus would otherwise go to the top of the screen with the bar it was in.
-                onPasteBarGone = {
+                onFocusedBarGone = {
                     if (inputModeManager.inputMode == InputMode.Keyboard) {
                         focusContent()
                     }
@@ -621,7 +621,7 @@ private fun FileListScaffold(
     onSpeedDialExpandedChange: (Boolean) -> Unit,
     onNavigationIconClick: () -> Unit,
     onLeftEdgeReached: () -> Unit,
-    onPasteBarGone: () -> Unit,
+    onFocusedBarGone: () -> Unit,
     listFocusRequester: FocusRequester,
     focusTarget: FileFocusTarget,
     navigationIconFocusRequester: FocusRequester,
@@ -641,9 +641,17 @@ private fun FileListScaffold(
     val isListBehindAppBar = isEdgeToEdge && persistentDrawer == null && !isTelevision
     // Always keep the navigation drawer button in the top app bar, matching original MaterialFiles.
     val hasDrawerButton = true
+    val isSelecting = selectedFiles.isNotEmpty()
     // Keep the file list app bar pinned below the status bar instead of hiding on scroll.
     val isAppBarPinned = true
     val speedDialFocusRequester = remember { FocusRequester() }
+    val selectionActionsFocusRequester = remember { FocusRequester() }
+    var isSelectionBarFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(isSelecting) {
+        if (!isSelecting && isSelectionBarFocused) {
+            onFocusedBarGone()
+        }
+    }
     val appBarState = rememberAppBarScrollState(gridState, isEnabled = !isAppBarPinned)
     val appBarShadowElevation by animateDpAsState(if (isScrolled) 4.dp else 0.dp)
     LaunchedEffect(currentPath) { appBarState.offset = 0f }
@@ -663,14 +671,17 @@ private fun FileListScaffold(
                         )
                     ) {
                         AnimatedContent(
-                            targetState = selectedFiles.isNotEmpty(),
+                            targetState = isSelecting,
                             transitionSpec = { fadeIn() togetherWith fadeOut() }
-                        ) { isSelecting ->
+                        ) { isSelectionBar ->
                             when {
-                                isSelecting ->
+                                isSelectionBar ->
                                     FileListSelectionAppBar(
                                         selectedFiles, pickOptions, currentPath, controller,
-                                        appBarColors
+                                        appBarColors, selectionActionsFocusRequester,
+                                        Modifier.onFocusChanged {
+                                            isSelectionBarFocused = it.hasFocus
+                                        }
                                     )
                                 else ->
                                     // The search bar unrolls over the app bar from its end, which
@@ -773,7 +784,7 @@ private fun FileListScaffold(
         },
         bottomBar = {
             FileListBottomBars(
-                pickOptions, pasteState, currentPath, controller, viewModel, onPasteBarGone
+                pickOptions, pasteState, currentPath, controller, viewModel, onFocusedBarGone
             )
         },
         floatingActionButton = {
@@ -843,9 +854,15 @@ private fun FileListScaffold(
                     bottomPadding = contentPadding.calculateBottomPadding(),
                     onLeftEdgeReached = onLeftEdgeReached,
                     // On a D-pad, up from the first row goes to the drawer button rather than to
-                    // the button right above it, and right from a menu at the end goes to the add
-                    // button.
-                    onTopEdgeReached = { navigationIconFocusRequester.requestFocus() },
+                    // the button right above it, or to the actions while files are selected, and
+                    // right from a menu at the end goes to the add button.
+                    onTopEdgeReached = {
+                        if (isSelecting) {
+                            selectionActionsFocusRequester.requestFocus()
+                        } else {
+                            navigationIconFocusRequester.requestFocus()
+                        }
+                    },
                     onRightEdgeReached = { speedDialFocusRequester.requestFocus() },
                     focusRequester = listFocusRequester,
                     focusTarget = focusTarget
@@ -1083,7 +1100,7 @@ private fun FileListBottomBars(
     currentPath: Path,
     controller: FileListController,
     viewModel: FileListViewModel,
-    onPasteBarGone: () -> Unit
+    onFocusedBarGone: () -> Unit
 ) {
     // Like in the music library, the music playing can be gone back to from the files.
     val isMusicServiceRunning by MusicPlaybackService.isRunning.collectAsStateWithLifecycle()
@@ -1113,11 +1130,11 @@ private fun FileListBottomBars(
                     currentPath,
                     onPaste = {
                         controller.pasteFiles()
-                        onPasteBarGone()
+                        onFocusedBarGone()
                     },
                     onClose = {
                         viewModel.clearPasteState()
-                        onPasteBarGone()
+                        onFocusedBarGone()
                     }
                 )
             BottomBar.MUSIC ->

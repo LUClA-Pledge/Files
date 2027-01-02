@@ -7,6 +7,7 @@ package me.zhanghai.android.files.filelist
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -176,16 +177,22 @@ fun FileListSearchAppBar(
     LaunchedEffect(focusRequester) { focusRequester.requestFocus() }
 }
 
-/** The app bar shown over the normal one while files are selected. */
+/**
+ * The app bar shown over the normal one while files are selected. [actionsFocusRequester] focuses
+ * its first action.
+ */
 @Composable
 fun FileListSelectionAppBar(
     selectedFiles: FileItemSet,
     pickOptions: PickOptions?,
     currentPath: Path,
     controller: FileListController,
-    colors: FileListAppBarColors
+    colors: FileListAppBarColors,
+    actionsFocusRequester: FocusRequester,
+    modifier: Modifier = Modifier
 ) {
     TopAppBar(
+        modifier = modifier,
         title = {
             Text(
                 text = stringResource(R.string.file_list_select_title_format, selectedFiles.size),
@@ -202,10 +209,12 @@ fun FileListSelectionAppBar(
             }
         },
         actions = {
-            if (pickOptions != null) {
-                PickSelectionActions(pickOptions, controller)
-            } else {
-                SelectionActions(selectedFiles, currentPath, controller)
+            Row(modifier = Modifier.focusRequester(actionsFocusRequester).focusGroup()) {
+                if (pickOptions != null) {
+                    PickSelectionActions(pickOptions, controller)
+                } else {
+                    SelectionActions(selectedFiles, currentPath, controller)
+                }
             }
         },
         colors = topAppBarColors(colors),
