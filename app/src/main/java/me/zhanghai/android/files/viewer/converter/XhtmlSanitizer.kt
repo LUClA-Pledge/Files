@@ -186,14 +186,15 @@ $bodyHtml
         doc.select("script, style, noscript").remove()
         val body = doc.body()
         val sb = StringBuilder(html.length.coerceAtMost(65536))
+        var preDepth = 0
+        var cellIndexInRow = 0
         NodeTraversor.traverse(
             object : NodeVisitor {
                 override fun head(node: Node, depth: Int) {
                     when (node) {
                         is TextNode -> {
                             val text = node.wholeText
-                            val inPre = node.parentNode()?.nodeName()?.equals("pre", ignoreCase = true) == true
-                            if (inPre) {
+                            if (preDepth > 0) {
                                 sb.append(text)
                             } else {
                                 val collapsed = text.replace(Regex("[\\t\\r\\n]+"), " ")
@@ -204,7 +205,18 @@ $bodyHtml
                         }
                         else -> {
                             val name = node.nodeName().lowercase()
-                            if (name == "br") {
+                            if (name == "pre") {
+                                preDepth++
+                            }
+                            if (name == "tr") {
+                                cellIndexInRow = 0
+                            }
+                            if (name == "td" || name == "th") {
+                                if (cellIndexInRow > 0) {
+                                    sb.append('\t')
+                                }
+                                cellIndexInRow++
+                            } else if (name == "br") {
                                 sb.append('\n')
                             } else if (name in BLOCK_TAGS && sb.isNotEmpty() && sb.last() != '\n') {
                                 sb.append('\n')
@@ -215,6 +227,9 @@ $bodyHtml
 
                 override fun tail(node: Node, depth: Int) {
                     val name = node.nodeName().lowercase()
+                    if (name == "pre") {
+                        preDepth = (preDepth - 1).coerceAtLeast(0)
+                    }
                     if (name in BLOCK_TAGS && sb.isNotEmpty() && sb.last() != '\n') {
                         sb.append('\n')
                     }

@@ -253,4 +253,32 @@ class FormatConverterTest {
         )
         assertTrue("Must convert <br/> to real newline", plain.contains("第一行\n第二行"))
     }
+
+    @Test
+    fun htmlToPlainText_preservesNestedCodeBlockNewlinesAndTableCellTabs() {
+        val html = """
+            <!DOCTYPE html>
+            <html><body>
+            <pre><code>if ok:
+    print(1)
+print(2)</code></pre>
+            <table>
+              <thead><tr><th>第一列</th><th>第二列</th></tr></thead>
+              <tbody>
+                <tr><td>12</td><td>34</td></tr>
+                <tr><td>56</td><td>78</td></tr>
+              </tbody>
+            </table>
+            </body></html>
+        """.trimIndent()
+
+        val plain = XhtmlSanitizer.htmlToPlainText(html)
+        assertTrue(
+            "Must preserve nested <pre><code> newlines and indentation, got:\n$plain",
+            plain.contains("if ok:\n    print(1)\nprint(2)")
+        )
+        assertTrue("Must separate table header cells with tab, got:\n$plain", plain.contains("第一列\t第二列"))
+        assertTrue("Must separate numeric table cells with tab, got:\n$plain", plain.contains("12\t34"))
+        assertTrue("Must separate numeric table cells with tab, got:\n$plain", plain.contains("56\t78"))
+    }
 }

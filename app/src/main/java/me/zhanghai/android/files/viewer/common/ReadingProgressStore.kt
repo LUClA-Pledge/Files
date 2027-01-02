@@ -121,7 +121,21 @@ object ReadingProgressStore {
 
     fun getEpubBookmarks(context: Context, path: Path?, uri: Uri?): List<EpubBookmark> {
         val key = documentKey(path, uri) ?: return emptyList()
-        val raw = bookmarkPrefs(context).getString(PREFIX_EPUB_BOOKMARKS + key, null) ?: return emptyList()
+        val fullKey = PREFIX_EPUB_BOOKMARKS + key
+        val bmPrefs = bookmarkPrefs(context)
+        var raw = bmPrefs.getString(fullKey, null)
+        if (raw == null) {
+            val legacyPrefs = prefs(context)
+            val legacyRaw = legacyPrefs.getString(fullKey, null)
+            if (legacyRaw != null) {
+                val migrated = bmPrefs.edit().putString(fullKey, legacyRaw).commit()
+                if (migrated) {
+                    legacyPrefs.edit { remove(fullKey) }
+                }
+                raw = legacyRaw
+            }
+        }
+        if (raw == null) return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             buildList(arr.length()) {
@@ -195,7 +209,8 @@ object ReadingProgressStore {
     }
 
     private fun isProgressKey(key: String): Boolean =
-        key.startsWith(PREFIX_PDF) || key.startsWith(PREFIX_EPUB) || key.startsWith(PREFIX_COMIC)
+        !key.startsWith(PREFIX_EPUB_BOOKMARKS) &&
+            (key.startsWith(PREFIX_PDF) || key.startsWith(PREFIX_EPUB) || key.startsWith(PREFIX_COMIC))
 
     private fun writeJson(context: Context, prefKey: String, json: JSONObject) {
         val p = prefs(context)
