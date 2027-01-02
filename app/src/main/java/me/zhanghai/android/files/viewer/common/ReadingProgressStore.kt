@@ -15,6 +15,7 @@ import java.security.MessageDigest
  */
 object ReadingProgressStore {
     private const val PREF_NAME = "reading_progress_prefs"
+    private const val BOOKMARKS_PREF_NAME = "reading_bookmarks_prefs"
     private const val MAX_ENTRIES = 500
     private const val PREFIX_PDF = "pdf_"
     private const val PREFIX_EPUB = "epub_"
@@ -47,6 +48,9 @@ object ReadingProgressStore {
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+
+    private fun bookmarkPrefs(context: Context) =
+        context.applicationContext.getSharedPreferences(BOOKMARKS_PREF_NAME, Context.MODE_PRIVATE)
 
     fun documentKey(path: Path?, uri: Uri?): String? {
         val raw = path?.toUri()?.toString() ?: uri?.toString() ?: return null
@@ -117,7 +121,7 @@ object ReadingProgressStore {
 
     fun getEpubBookmarks(context: Context, path: Path?, uri: Uri?): List<EpubBookmark> {
         val key = documentKey(path, uri) ?: return emptyList()
-        val raw = prefs(context).getString(PREFIX_EPUB_BOOKMARKS + key, null) ?: return emptyList()
+        val raw = bookmarkPrefs(context).getString(PREFIX_EPUB_BOOKMARKS + key, null) ?: return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             buildList(arr.length()) {
@@ -148,7 +152,7 @@ object ReadingProgressStore {
                     .put("createdAt", bm.createdAt)
             )
         }
-        prefs(context).edit {
+        bookmarkPrefs(context).edit {
             putString(PREFIX_EPUB_BOOKMARKS + key, arr.toString())
         }
     }
@@ -190,11 +194,14 @@ object ReadingProgressStore {
         return runCatching { JSONObject(raw) }.getOrNull()
     }
 
+    private fun isProgressKey(key: String): Boolean =
+        key.startsWith(PREFIX_PDF) || key.startsWith(PREFIX_EPUB) || key.startsWith(PREFIX_COMIC)
+
     private fun writeJson(context: Context, prefKey: String, json: JSONObject) {
         val p = prefs(context)
-        val all = p.all
-        val keysToEvict = if (all.size >= MAX_ENTRIES && !all.containsKey(prefKey)) {
-            all.entries
+        val progressEntries = p.all.entries.filter { isProgressKey(it.key) }
+        val keysToEvict = if (progressEntries.size >= MAX_ENTRIES && progressEntries.none { it.key == prefKey }) {
+            progressEntries
                 .map { (k, v) ->
                     val ts = (v as? String)?.let {
                         runCatching { JSONObject(it).optLong("updatedAt", 0L) }.getOrDefault(0L)
@@ -202,7 +209,7 @@ object ReadingProgressStore {
                     k to ts
                 }
                 .sortedBy { it.second }
-                .take((all.size - MAX_ENTRIES) + 1)
+                .take((progressEntries.size - MAX_ENTRIES) + 1)
                 .map { it.first }
         } else {
             emptyList()

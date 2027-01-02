@@ -9,6 +9,7 @@ import kotlinx.coroutines.withContext
 import me.zhanghai.android.files.provider.common.newInputStream
 import me.zhanghai.android.files.provider.common.newOutputStream
 import me.zhanghai.android.files.viewer.common.ViewerInput
+import me.zhanghai.android.files.viewer.epub.EpubParser
 import me.zhanghai.android.files.viewer.epub.MobiAzw3Reader
 import me.zhanghai.android.files.viewer.web.MarkdownRenderer
 import me.zhanghai.android.files.viewer.web.resolveSafeSiblingPath
@@ -459,41 +460,27 @@ object FormatConverter {
         outFile: File,
         onProgress: (Float) -> Unit
     ): Int {
-        ViewerInput.materializeToFile(context, sourcePath, null, "epub").use { handle ->
-            ZipFile(handle.file).use { zip ->
-                val entries = ArrayList<String>()
-                val all = zip.entries()
-                while (all.hasMoreElements()) {
-                    val e = all.nextElement()
-                    if (!e.isDirectory && (
-                            e.name.endsWith(".xhtml", ignoreCase = true) ||
-                                e.name.endsWith(".html", ignoreCase = true) ||
-                                e.name.endsWith(".htm", ignoreCase = true)
-                            )
-                    ) {
-                        val lower = e.name.lowercase()
-                        if (!lower.endsWith("nav.xhtml") && !lower.endsWith("toc.xhtml")) {
-                            entries += e.name
+        val handle = ViewerInput.materializeToFile(context, sourcePath, null, "epub")
+        EpubParser.open(handle).use { epub ->
+            OutputStreamWriter(FileOutputStream(outFile), StandardCharsets.UTF_8).use { writer ->
+                val total = epub.chapters.size.coerceAtLeast(1)
+                var wroteAny = false
+                epub.chapters.forEachIndexed { idx, ch ->
+                    val html = epub.readChapterHtml(idx)
+                    val plain = XhtmlSanitizer.htmlToPlainText(html)
+                    if (plain.isNotBlank()) {
+                        if (wroteAny) writer.write("\n\n")
+                        if (ch.title.isNotBlank() && !plain.startsWith(ch.title)) {
+                            writer.write(ch.title)
+                            writer.write("\n\n")
                         }
+                        writer.write(plain)
+                        wroteAny = true
                     }
+                    onProgress((idx + 1).toFloat() / total.toFloat())
                 }
-                entries.sort()
-                OutputStreamWriter(FileOutputStream(outFile), StandardCharsets.UTF_8).use { writer ->
-                    val total = entries.size.coerceAtLeast(1)
-                    entries.forEachIndexed { idx, entryName ->
-                        val html = zip.getEntry(entryName)?.let { ze ->
-                            zip.getInputStream(ze).use { it.readBytes().toString(StandardCharsets.UTF_8) }
-                        }.orEmpty()
-                        val plain = XhtmlSanitizer.htmlToPlainText(html)
-                        if (plain.isNotBlank()) {
-                            if (idx > 0) writer.write("\n\n")
-                            writer.write(plain)
-                        }
-                        onProgress((idx + 1).toFloat() / total.toFloat())
-                    }
-                }
-                return entries.size
             }
+            return epub.chapters.size
         }
     }
 

@@ -3,6 +3,10 @@ package me.zhanghai.android.files.viewer.converter
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Entities
+import org.jsoup.nodes.Node
+import org.jsoup.nodes.TextNode
+import org.jsoup.select.NodeTraversor
+import org.jsoup.select.NodeVisitor
 import org.xml.sax.InputSource
 import java.io.StringReader
 import java.nio.charset.StandardCharsets
@@ -172,13 +176,55 @@ $bodyHtml
         }
     }
 
+    private val BLOCK_TAGS = setOf(
+        "p", "div", "h1", "h2", "h3", "h4", "h5", "h6",
+        "li", "tr", "blockquote", "pre", "section", "article", "header", "footer", "hr"
+    )
+
     fun htmlToPlainText(html: String): String {
         val doc = Jsoup.parse(html)
-        doc.select("script, style").remove()
-        doc.select("br").append("\\n")
-        doc.select("p, div, h1, h2, h3, h4, h5, h6, li, tr").prepend("\\n")
-        return doc.text()
-            .replace("\\n", "\n")
+        doc.select("script, style, noscript").remove()
+        val body = doc.body()
+        val sb = StringBuilder(html.length.coerceAtMost(65536))
+        NodeTraversor.traverse(
+            object : NodeVisitor {
+                override fun head(node: Node, depth: Int) {
+                    when (node) {
+                        is TextNode -> {
+                            val text = node.wholeText
+                            val inPre = node.parentNode()?.nodeName()?.equals("pre", ignoreCase = true) == true
+                            if (inPre) {
+                                sb.append(text)
+                            } else {
+                                val collapsed = text.replace(Regex("[\\t\\r\\n]+"), " ")
+                                if (collapsed.isNotBlank() || (collapsed.isNotEmpty() && sb.isNotEmpty() && !sb.last().isWhitespace())) {
+                                    sb.append(collapsed)
+                                }
+                            }
+                        }
+                        else -> {
+                            val name = node.nodeName().lowercase()
+                            if (name == "br") {
+                                sb.append('\n')
+                            } else if (name in BLOCK_TAGS && sb.isNotEmpty() && sb.last() != '\n') {
+                                sb.append('\n')
+                            }
+                        }
+                    }
+                }
+
+                override fun tail(node: Node, depth: Int) {
+                    val name = node.nodeName().lowercase()
+                    if (name in BLOCK_TAGS && sb.isNotEmpty() && sb.last() != '\n') {
+                        sb.append('\n')
+                    }
+                }
+            },
+            body
+        )
+        return sb.toString()
+            .lines()
+            .joinToString("\n") { it.trimEnd() }
             .replace(Regex("\n{3,}"), "\n\n")
             .trim()
     }

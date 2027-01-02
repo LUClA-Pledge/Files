@@ -136,21 +136,21 @@ class EpubViewerActivity : AppActivity() {
 private const val CUSTOM_FONT_FILE_NAME = "epub_custom_font.ttf"
 private const val CUSTOM_FONT_VIRTUAL_PATH = "__custom_font__.ttf"
 
-private data class EpubChapter(
+internal data class EpubChapter(
     val title: String,
     val entryPath: String
 )
 
-private interface OpenedBook : AutoCloseable {
+internal interface OpenedBook : AutoCloseable {
     val bookTitle: String
     val chapters: List<EpubChapter>
     fun readChapterHtml(index: Int): String
     fun interceptResource(reqUrl: Uri): WebResourceResponse?
 }
 
-private class EpubDrmProtectedException : Exception()
+internal class EpubDrmProtectedException : Exception()
 
-private class OpenedEpub(
+internal class OpenedEpub(
     override val bookTitle: String,
     override val chapters: List<EpubChapter>,
     val zip: ZipFile,
@@ -357,12 +357,34 @@ private fun EpubViewerScreen(
     val jumpToChapter: (Int, Float?, Boolean) -> Unit = { targetIdx, targetFrac, startAtLast ->
         if (epub != null && epub.chapters.isNotEmpty()) {
             val clamped = targetIdx.coerceIn(epub.chapters.indices)
-            pendingStartAtLastPage = startAtLast
-            pendingTargetFraction = targetFrac
-            chapterFraction = targetFrac ?: if (startAtLast) 1f else 0f
-            currentPageInChapter = 0
-            totalPagesInChapter = 1
-            chapterIndex = clamped
+            if (clamped == safeIndex) {
+                // Same-chapter jump: WebView won't reload because renderSignature is unchanged,
+                // so scroll/paginate directly in place without wiping totalPagesInChapter.
+                val resolvedFrac = targetFrac?.coerceIn(0f, 1f) ?: if (startAtLast) 1f else 0f
+                pendingStartAtLastPage = false
+                pendingTargetFraction = null
+                chapterFraction = resolvedFrac
+                val wv = activeWebView
+                if (wv != null) {
+                    if (config.pageMode == EpubPageMode.SCROLL) {
+                        val contentHeightPx = (wv.contentHeight * wv.resources.displayMetrics.density).toInt()
+                        val maxScroll = (contentHeightPx - wv.height).coerceAtLeast(0)
+                        wv.scrollTo(0, (maxScroll * resolvedFrac).roundToInt())
+                    } else {
+                        val safeTotal = totalPagesInChapter.coerceAtLeast(1)
+                        val targetPage = ((safeTotal - 1) * resolvedFrac).roundToInt().coerceIn(0, safeTotal - 1)
+                        currentPageInChapter = targetPage
+                        wv.evaluateJavascript("window.__vfilesGoPage($targetPage);", null)
+                    }
+                }
+            } else {
+                pendingStartAtLastPage = startAtLast
+                pendingTargetFraction = targetFrac
+                chapterFraction = targetFrac ?: if (startAtLast) 1f else 0f
+                currentPageInChapter = 0
+                totalPagesInChapter = 1
+                chapterIndex = clamped
+            }
         }
     }
 
@@ -418,12 +440,14 @@ private fun EpubViewerScreen(
         onDispose { registerVolumeHandler(null) }
     }
 
-    // Persist reading progress
+    // Persist reading progress only when the book actually loaded with valid chapters.
+    val isBookReady = (loadState as? EpubLoadState.Ready)?.epub?.chapters?.isNotEmpty() == true
+    val latestIsReady by rememberUpdatedState(isBookReady)
     val latestChapter by rememberUpdatedState(safeIndex)
     val latestFraction by rememberUpdatedState(chapterFraction)
     val latestFontSize by rememberUpdatedState(config.fontSizePercent)
-    LaunchedEffect(loadState, safeIndex, currentPageInChapter, config.fontSizePercent) {
-        if (loadState is EpubLoadState.Ready) {
+    LaunchedEffect(isBookReady, safeIndex, currentPageInChapter, config.fontSizePercent) {
+        if (isBookReady) {
             ReadingProgressStore.saveEpubProgress(
                 context, path, uri, safeIndex, chapterFraction, config.fontSizePercent
             )
@@ -431,9 +455,11 @@ private fun EpubViewerScreen(
     }
     DisposableEffect(path, uri) {
         onDispose {
-            ReadingProgressStore.saveEpubProgress(
-                context, path, uri, latestChapter, latestFraction, latestFontSize
-            )
+            if (latestIsReady) {
+                ReadingProgressStore.saveEpubProgress(
+                    context, path, uri, latestChapter, latestFraction, latestFontSize
+                )
+            }
         }
     }
 
@@ -1124,7 +1150,7 @@ private fun buildReaderChapterHtml(
     }
 }
 
-private object EpubParser {
+internal object EpubParser {
     private val XML_ENCODING_REGEX =
         Regex("""<\?xml[^>]*encoding\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
     private val HTML_META_CHARSET_REGEX =

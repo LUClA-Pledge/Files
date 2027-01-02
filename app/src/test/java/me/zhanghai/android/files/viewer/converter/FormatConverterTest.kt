@@ -203,4 +203,54 @@ class FormatConverterTest {
         assertTrue(XhtmlSanitizer.isWellFormedXml(String(entries["OEBPS/toc.ncx"]!!, StandardCharsets.UTF_8)))
         assertTrue(XhtmlSanitizer.isWellFormedXml(String(entries["OEBPS/nav.xhtml"]!!, StandardCharsets.UTF_8)))
     }
+
+    @Test
+    fun epubWriter_deduplicatesIdenticalImageAssetNamesAcrossChapters() {
+        val baos = ByteArrayOutputStream()
+        val p1: String
+        val p2: String
+        EpubWriter(baos, bookTitle = "多文件合并测试").use { writer ->
+            p1 = writer.addImageAsset("asset_1.png", "image/png", byteArrayOf(1, 2, 3))
+            p2 = writer.addImageAsset("asset_1.png", "image/png", byteArrayOf(4, 5, 6))
+            writer.addChapterXhtml("第一章", XhtmlSanitizer.buildXhtmlShell("第一章", "<img src=\"$p1\"/>"))
+            writer.addChapterXhtml("第二章", XhtmlSanitizer.buildXhtmlShell("第二章", "<img src=\"$p2\"/>"))
+            writer.finish()
+        }
+
+        assertFalse("Duplicate image names must receive unique paths", p1 == p2)
+        val entryNames = HashSet<String>()
+        ZipInputStream(baos.toByteArray().inputStream()).use { zis ->
+            var e = zis.nextEntry
+            while (e != null) {
+                assertTrue("ZIP must not contain duplicate entry ${e.name}", entryNames.add(e.name))
+                e = zis.nextEntry
+            }
+        }
+        assertTrue(entryNames.contains("OEBPS/$p1"))
+        assertTrue(entryNames.contains("OEBPS/$p2"))
+    }
+
+    @Test
+    fun htmlToPlainText_preservesLiteralBackslashNAndSkipsHeadTitle() {
+        val html = """
+            <!DOCTYPE html>
+            <html>
+            <head><title>文档标题不应重复</title></head>
+            <body>
+              <h1>文档标题不应重复</h1>
+              <p>Windows 路径：C:\notes\new.txt</p>
+              <p>第一行<br/>第二行</p>
+            </body>
+            </html>
+        """.trimIndent()
+
+        val plain = XhtmlSanitizer.htmlToPlainText(html)
+        assertTrue("Must preserve literal \\n in Windows path, got:\n$plain", plain.contains("""C:\notes\new.txt"""))
+        assertEquals(
+            "Must not duplicate <head><title> into body plain text",
+            1,
+            Regex("文档标题不应重复").findAll(plain).count()
+        )
+        assertTrue("Must convert <br/> to real newline", plain.contains("第一行\n第二行"))
+    }
 }

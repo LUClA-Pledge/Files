@@ -35,6 +35,8 @@ class EpubWriter(
     private val bookUid = "urn:uuid:${UUID.randomUUID()}"
     private val chapters = ArrayList<ChapterEntry>()
     private val assets = ArrayList<AssetEntry>()
+    private val usedAssetPaths = HashSet<String>()
+    private var nextAssetSeq = 0
     private var finalized = false
 
     init {
@@ -62,11 +64,19 @@ th, td { border: 1px solid currentColor; padding: 6px 8px; }"""
     }
 
     fun addImageAsset(fileName: String, mimeType: String, bytes: ByteArray): String {
-        val safePath = "images/$fileName"
+        val base = fileName.substringAfterLast('/').substringBeforeLast('.').ifBlank { "img" }
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+            .takeIf { it.matches(Regex("[a-z0-9]{1,8}")) } ?: "bin"
+        var candidate = "images/$base.$ext"
+        while (!usedAssetPaths.add(candidate)) {
+            nextAssetSeq++
+            candidate = "images/${base}_$nextAssetSeq.$ext"
+        }
         val id = "img_${assets.size + 1}"
-        assets += AssetEntry(id = id, fileName = safePath, mimeType = mimeType)
-        writeBytesEntry("OEBPS/$safePath", bytes)
-        return safePath
+        assets += AssetEntry(id = id, fileName = candidate, mimeType = mimeType)
+        writeBytesEntry("OEBPS/$candidate", bytes)
+        return candidate
     }
 
     fun addChapterXhtml(title: String, xhtmlDocument: String) {
