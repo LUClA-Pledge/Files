@@ -51,7 +51,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -646,23 +645,14 @@ private fun EpubViewerScreen(
                                         }
                                     })
 
-                                    val visualModifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer {
-                                            if (config.pageMode == EpubPageMode.SLIDE) {
-                                                translationX = dragOffsetPx
-                                            } else if (config.pageMode == EpubPageMode.COVER) {
-                                                translationX = dragOffsetPx
-                                                shadowElevation = if (abs(dragOffsetPx) > 2f) 18f else 0f
-                                            }
-                                        }
-
                                     AndroidView(
                                         factory = { ctx ->
                                             val touchSlop = ViewConfiguration.get(ctx).scaledTouchSlop
+                                            val chapterOverscrollThreshold = (ctx.resources.displayMetrics.density * 68f)
                                             WebView(ctx).apply {
                                                 activeWebView = this
                                                 setBackgroundColor(android.graphics.Color.parseColor(bgHex))
+                                                isHorizontalScrollBarEnabled = false
                                                 settings.apply {
                                                     allowFileAccess = false
                                                     allowContentAccess = false
@@ -698,9 +688,7 @@ private fun EpubViewerScreen(
                                                                 chapterFraction = if (safeTotal <= 1) 0f else {
                                                                     target.toFloat() / (safeTotal - 1).toFloat()
                                                                 }
-                                                                if (target != current) {
-                                                                    evaluateJavascript("window.__vfilesGoPage($target);", null)
-                                                                }
+                                                                evaluateJavascript("window.__vfilesGoPage($target);", null)
                                                             }
                                                         }
                                                     },
@@ -708,7 +696,7 @@ private fun EpubViewerScreen(
                                                 )
 
                                                 // Touch handler supporting both paginated mode (3-zone tap + slide/cover drag)
-                                                // and scroll mode (tap center to toggle menu).
+                                                // and scroll mode (tap center to toggle menu + pull at top/bottom to switch chapter).
                                                 val tapDetector = GestureDetector(
                                                     ctx,
                                                     object : GestureDetector.SimpleOnGestureListener() {
@@ -736,10 +724,43 @@ private fun EpubViewerScreen(
                                                 var downX = 0f
                                                 var downY = 0f
                                                 var isDraggingHorizontal = false
+                                                var scrollEdgePullY = 0f
+                                                var scrollStartedAtBottom = false
+                                                var scrollStartedAtTop = false
 
                                                 setOnTouchListener { view, event ->
                                                     tapDetector.onTouchEvent(event)
                                                     if (latestPageMode == EpubPageMode.SCROLL) {
+                                                        when (event.actionMasked) {
+                                                            MotionEvent.ACTION_DOWN -> {
+                                                                downY = event.y
+                                                                scrollEdgePullY = 0f
+                                                                scrollStartedAtBottom = !view.canScrollVertically(1)
+                                                                scrollStartedAtTop = !view.canScrollVertically(-1)
+                                                            }
+                                                            MotionEvent.ACTION_MOVE -> {
+                                                                val dy = event.y - downY
+                                                                if (scrollStartedAtBottom && !view.canScrollVertically(1) && dy < 0f) {
+                                                                    scrollEdgePullY = dy
+                                                                } else if (scrollStartedAtTop && !view.canScrollVertically(-1) && dy > 0f) {
+                                                                    scrollEdgePullY = dy
+                                                                } else {
+                                                                    scrollEdgePullY = 0f
+                                                                }
+                                                            }
+                                                            MotionEvent.ACTION_UP -> {
+                                                                val pull = scrollEdgePullY
+                                                                scrollEdgePullY = 0f
+                                                                if (pull < -chapterOverscrollThreshold) {
+                                                                    latestTurnPage(1)
+                                                                } else if (pull > chapterOverscrollThreshold) {
+                                                                    latestTurnPage(-1)
+                                                                }
+                                                            }
+                                                            MotionEvent.ACTION_CANCEL -> {
+                                                                scrollEdgePullY = 0f
+                                                            }
+                                                        }
                                                         return@setOnTouchListener false
                                                     }
                                                     when (event.actionMasked) {
@@ -748,15 +769,18 @@ private fun EpubViewerScreen(
                                                             downY = event.y
                                                             isDraggingHorizontal = false
                                                             dragOffsetPx = 0f
+                                                            view.translationX = 0f
                                                         }
                                                         MotionEvent.ACTION_MOVE -> {
                                                             val dx = event.x - downX
                                                             val dy = event.y - downY
-                                                            if (!isDraggingHorizontal && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.2f) {
+                                                            if (!isDraggingHorizontal && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.15f) {
                                                                 isDraggingHorizontal = true
                                                             }
                                                             if (isDraggingHorizontal) {
-                                                                dragOffsetPx = dx.coerceIn(-view.width * 0.75f, view.width * 0.75f)
+                                                                val clamped = dx.coerceIn(-view.width * 0.75f, view.width * 0.75f)
+                                                                dragOffsetPx = clamped
+                                                                view.translationX = clamped
                                                                 return@setOnTouchListener true
                                                             }
                                                         }
@@ -765,6 +789,7 @@ private fun EpubViewerScreen(
                                                                 val dx = dragOffsetPx
                                                                 val threshold = view.width * 0.14f
                                                                 dragOffsetPx = 0f
+                                                                view.translationX = 0f
                                                                 isDraggingHorizontal = false
                                                                 if (dx < -threshold) {
                                                                     latestTurnPage(1)
@@ -774,9 +799,11 @@ private fun EpubViewerScreen(
                                                                 return@setOnTouchListener true
                                                             }
                                                             dragOffsetPx = 0f
+                                                            view.translationX = 0f
                                                         }
                                                     }
-                                                    false
+                                                    // Prevent WebView from performing native horizontal scroll while paginated.
+                                                    event.actionMasked == MotionEvent.ACTION_MOVE
                                                 }
 
                                                 setOnScrollChangeListener { _, _, scrollY, _, _ ->
@@ -797,8 +824,11 @@ private fun EpubViewerScreen(
                                                         val targetView = view ?: return
                                                         if (latestPageMode == EpubPageMode.SCROLL) {
                                                             val targetFrac = pendingTargetFraction
-                                                            if (targetFrac != null) {
+                                                            val startAtEnd = pendingStartAtLastPage
+                                                            if (targetFrac != null || startAtEnd) {
                                                                 pendingTargetFraction = null
+                                                                pendingStartAtLastPage = false
+                                                                val frac = if (startAtEnd) 1f else (targetFrac ?: 0f)
                                                                 targetView.postDelayed({
                                                                     val contentHeightPx = (
                                                                         targetView.contentHeight *
@@ -806,14 +836,14 @@ private fun EpubViewerScreen(
                                                                         ).toInt()
                                                                     val maxScroll = (contentHeightPx - targetView.height).coerceAtLeast(0)
                                                                     if (maxScroll > 0) {
-                                                                        targetView.scrollTo(0, (maxScroll * targetFrac).toInt())
+                                                                        targetView.scrollTo(0, (maxScroll * frac).toInt())
                                                                     }
                                                                 }, 100L)
                                                             }
                                                         } else {
                                                             targetView.postDelayed({
                                                                 targetView.evaluateJavascript("window.__vfilesRepaginate && window.__vfilesRepaginate();", null)
-                                                            }, 60L)
+                                                            }, 80L)
                                                         }
                                                     }
 
@@ -879,7 +909,7 @@ private fun EpubViewerScreen(
                                             webView.loadUrl("about:blank")
                                             webView.destroy()
                                         },
-                                        modifier = visualModifier
+                                        modifier = Modifier.fillMaxSize()
                                     )
                                 }
                             }
@@ -1040,39 +1070,36 @@ private fun buildReaderChapterHtml(
 
     val layoutCss = if (isPaginated) {
         """
-        html, body {
+        html {
             margin: 0 !important;
             padding: 0 !important;
+            height: 100% !important;
+            overflow-x: auto !important;
+            overflow-y: hidden !important;
+            background: $bgHex !important;
+            scrollbar-width: none !important;
+        }
+        html::-webkit-scrollbar, body::-webkit-scrollbar {
+            display: none !important;
+            width: 0 !important;
+            height: 0 !important;
+        }
+        body {
+            margin: 0 !important;
+            padding: 12px ${marginPx}px 12px ${marginPx}px !important;
             height: 100vh !important;
-            width: 100vw !important;
-            overflow: hidden !important;
+            box-sizing: border-box !important;
             background: $bgHex !important;
             color: $fgHex !important;
             $fontFamilyRule
             font-size: ${fontSizeStr}px !important;
             font-weight: ${config.fontWeight} !important;
             line-height: $lineH !important;
-            box-sizing: border-box !important;
-        }
-        #__vfiles_viewport {
-            position: fixed !important;
-            top: 0 !important;
-            left: 0 !important;
-            right: 0 !important;
-            bottom: 0 !important;
-            overflow: hidden !important;
-            background: $bgHex !important;
-        }
-        #__vfiles_pager_root {
-            box-sizing: border-box !important;
-            height: 100% !important;
-            width: 100% !important;
-            padding: 12px ${marginPx}px 12px ${marginPx}px !important;
+            column-width: calc(100vw - ${marginPx * 2}px) !important;
             column-gap: ${marginPx * 2}px !important;
             column-fill: auto !important;
             word-wrap: break-word !important;
             overflow-wrap: break-word !important;
-            will-change: transform;
         }
         """.trimIndent()
     } else {
@@ -1084,7 +1111,7 @@ private fun buildReaderChapterHtml(
             font-size: ${fontSizeStr}px !important;
             font-weight: ${config.fontWeight} !important;
             line-height: $lineH !important;
-            padding: 16px ${marginPx}px 48px ${marginPx}px !important;
+            padding: 16px ${marginPx}px 56px ${marginPx}px !important;
             margin: 0 !important;
             word-wrap: break-word;
         }
@@ -1099,7 +1126,6 @@ private fun buildReaderChapterHtml(
             color: $fgHex !important;
             background-color: transparent !important;
             border-color: ${fgHex}44 !important;
-            max-width: 100% !important;
         }
         p, div, span, li, blockquote, dd, dt, td, th {
             font-size: inherit !important;
@@ -1119,48 +1145,27 @@ private fun buildReaderChapterHtml(
             var currentPage = 0;
             var totalPages = 1;
             var stride = window.innerWidth || 1;
-            function ensureWrapped() {
-                var vp = document.getElementById('__vfiles_viewport');
-                var root = document.getElementById('__vfiles_pager_root');
-                if (!vp || !root) {
-                    vp = document.createElement('div');
-                    vp.id = '__vfiles_viewport';
-                    root = document.createElement('div');
-                    root.id = '__vfiles_pager_root';
-                    while (document.body.firstChild) {
-                        root.appendChild(document.body.firstChild);
-                    }
-                    vp.appendChild(root);
-                    document.body.appendChild(vp);
-                }
-                return root;
-            }
-            function applyPageTransform() {
-                var root = ensureWrapped();
-                root.style.transform = 'translate3d(' + (-currentPage * stride) + 'px, 0, 0)';
-            }
             window.__vfilesRepaginate = function() {
-                var root = ensureWrapped();
                 var w = Math.max(1, window.innerWidth);
                 var h = Math.max(1, window.innerHeight);
                 var margin = $marginPx;
                 stride = w;
-                root.style.width = w + 'px';
-                root.style.height = h + 'px';
-                root.style.columnWidth = Math.max(100, w - margin * 2) + 'px';
-                root.style.columnGap = (margin * 2) + 'px';
-                root.style.transform = 'translate3d(0, 0, 0)';
-                var scrollW = Math.max(w, root.scrollWidth);
+                document.body.style.height = h + 'px';
+                document.body.style.columnWidth = Math.max(100, w - margin * 2) + 'px';
+                document.body.style.columnGap = (margin * 2) + 'px';
+                var scrollW = Math.max(w, document.documentElement.scrollWidth, document.body.scrollWidth);
                 totalPages = Math.max(1, Math.ceil((scrollW - 2) / stride));
                 if (currentPage >= totalPages) currentPage = totalPages - 1;
-                applyPageTransform();
+                document.documentElement.scrollLeft = currentPage * stride;
+                window.scrollTo(currentPage * stride, 0);
                 if (window.ReaderBridge && window.ReaderBridge.onPaginationReady) {
                     window.ReaderBridge.onPaginationReady(totalPages, currentPage);
                 }
             };
             window.__vfilesGoPage = function(p) {
                 currentPage = Math.max(0, Math.min(totalPages - 1, p));
-                applyPageTransform();
+                document.documentElement.scrollLeft = currentPage * stride;
+                window.scrollTo(currentPage * stride, 0);
             };
             window.addEventListener('load', function() { setTimeout(window.__vfilesRepaginate, 30); });
             window.addEventListener('resize', function() { setTimeout(window.__vfilesRepaginate, 30); });
