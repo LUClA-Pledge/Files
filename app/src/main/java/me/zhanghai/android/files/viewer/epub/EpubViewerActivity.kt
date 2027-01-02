@@ -671,7 +671,7 @@ private fun EpubViewerScreen(
                                                     builtInZoomControls = false
                                                     setSupportZoom(false)
                                                     displayZoomControls = false
-                                                    textZoom = config.fontSizePercent
+                                                    textZoom = 100
                                                 }
 
                                                 addJavascriptInterface(
@@ -861,7 +861,7 @@ private fun EpubViewerScreen(
                                         update = { webView ->
                                             activeWebView = webView
                                             webView.setBackgroundColor(android.graphics.Color.parseColor(bgHex))
-                                            webView.settings.textZoom = config.fontSizePercent
+                                            webView.settings.textZoom = 100
                                             if (webView.tag != renderSignature) {
                                                 webView.tag = renderSignature
                                                 webView.loadDataWithBaseURL(
@@ -1035,6 +1035,8 @@ private fun buildReaderChapterHtml(
     val marginPx = config.horizontalMarginDp
     val paraEm = "%.2f".format(config.paragraphSpacingEm)
     val lineH = "%.2f".format(config.lineHeight)
+    val fontSizePx = (16f * (config.fontSizePercent / 100f)).coerceIn(11f, 36f)
+    val fontSizeStr = "%.1f".format(fontSizePx)
 
     val layoutCss = if (isPaginated) {
         """
@@ -1047,18 +1049,30 @@ private fun buildReaderChapterHtml(
             background: $bgHex !important;
             color: $fgHex !important;
             $fontFamilyRule
+            font-size: ${fontSizeStr}px !important;
             font-weight: ${config.fontWeight} !important;
             line-height: $lineH !important;
             box-sizing: border-box !important;
         }
+        #__vfiles_viewport {
+            position: fixed !important;
+            top: 0 !important;
+            left: 0 !important;
+            right: 0 !important;
+            bottom: 0 !important;
+            overflow: hidden !important;
+            background: $bgHex !important;
+        }
         #__vfiles_pager_root {
-            box-sizing: border-box;
-            height: 100vh;
-            padding: 12px ${marginPx}px 12px ${marginPx}px;
-            column-gap: ${marginPx * 2}px;
-            column-fill: auto;
-            word-wrap: break-word;
-            overflow-wrap: break-word;
+            box-sizing: border-box !important;
+            height: 100% !important;
+            width: 100% !important;
+            padding: 12px ${marginPx}px 12px ${marginPx}px !important;
+            column-gap: ${marginPx * 2}px !important;
+            column-fill: auto !important;
+            word-wrap: break-word !important;
+            overflow-wrap: break-word !important;
+            will-change: transform;
         }
         """.trimIndent()
     } else {
@@ -1067,6 +1081,7 @@ private fun buildReaderChapterHtml(
             background: $bgHex !important;
             color: $fgHex !important;
             $fontFamilyRule
+            font-size: ${fontSizeStr}px !important;
             font-weight: ${config.fontWeight} !important;
             line-height: $lineH !important;
             padding: 16px ${marginPx}px 48px ${marginPx}px !important;
@@ -1080,9 +1095,19 @@ private fun buildReaderChapterHtml(
         <style>
         $fontFaceCss
         $layoutCss
+        body, body * {
+            color: $fgHex !important;
+            background-color: transparent !important;
+            border-color: ${fgHex}44 !important;
+            max-width: 100% !important;
+        }
+        p, div, span, li, blockquote, dd, dt, td, th {
+            font-size: inherit !important;
+            line-height: $lineH !important;
+        }
         p { margin-top: ${paraEm}em !important; margin-bottom: ${paraEm}em !important; }
-        a { color: $accentHex !important; }
-        img, svg { max-width: 100% !important; max-height: 82vh !important; height: auto !important; break-inside: avoid; }
+        a, a * { color: $accentHex !important; }
+        img, svg { max-width: 100% !important; max-height: 80vh !important; height: auto !important; break-inside: avoid; }
         h1, h2, h3 { break-after: avoid; }
         </style>
     """.trimIndent()
@@ -1095,15 +1120,24 @@ private fun buildReaderChapterHtml(
             var totalPages = 1;
             var stride = window.innerWidth || 1;
             function ensureWrapped() {
-                if (!document.getElementById('__vfiles_pager_root')) {
-                    var root = document.createElement('div');
+                var vp = document.getElementById('__vfiles_viewport');
+                var root = document.getElementById('__vfiles_pager_root');
+                if (!vp || !root) {
+                    vp = document.createElement('div');
+                    vp.id = '__vfiles_viewport';
+                    root = document.createElement('div');
                     root.id = '__vfiles_pager_root';
                     while (document.body.firstChild) {
                         root.appendChild(document.body.firstChild);
                     }
-                    document.body.appendChild(root);
+                    vp.appendChild(root);
+                    document.body.appendChild(vp);
                 }
-                return document.getElementById('__vfiles_pager_root');
+                return root;
+            }
+            function applyPageTransform() {
+                var root = ensureWrapped();
+                root.style.transform = 'translate3d(' + (-currentPage * stride) + 'px, 0, 0)';
             }
             window.__vfilesRepaginate = function() {
                 var root = ensureWrapped();
@@ -1111,20 +1145,22 @@ private fun buildReaderChapterHtml(
                 var h = Math.max(1, window.innerHeight);
                 var margin = $marginPx;
                 stride = w;
+                root.style.width = w + 'px';
                 root.style.height = h + 'px';
                 root.style.columnWidth = Math.max(100, w - margin * 2) + 'px';
                 root.style.columnGap = (margin * 2) + 'px';
-                var scrollW = Math.max(w, document.documentElement.scrollWidth, root.scrollWidth);
-                totalPages = Math.max(1, Math.round(scrollW / stride));
+                root.style.transform = 'translate3d(0, 0, 0)';
+                var scrollW = Math.max(w, root.scrollWidth);
+                totalPages = Math.max(1, Math.ceil((scrollW - 2) / stride));
                 if (currentPage >= totalPages) currentPage = totalPages - 1;
-                window.scrollTo(currentPage * stride, 0);
+                applyPageTransform();
                 if (window.ReaderBridge && window.ReaderBridge.onPaginationReady) {
                     window.ReaderBridge.onPaginationReady(totalPages, currentPage);
                 }
             };
             window.__vfilesGoPage = function(p) {
                 currentPage = Math.max(0, Math.min(totalPages - 1, p));
-                window.scrollTo(currentPage * stride, 0);
+                applyPageTransform();
             };
             window.addEventListener('load', function() { setTimeout(window.__vfilesRepaginate, 30); });
             window.addEventListener('resize', function() { setTimeout(window.__vfilesRepaginate, 30); });
@@ -1135,11 +1171,18 @@ private fun buildReaderChapterHtml(
         ""
     }
 
+    val viewportMeta = if (rawHtml.contains("name=\"viewport\"", ignoreCase = true) ||
+        rawHtml.contains("name='viewport'", ignoreCase = true)
+    ) {
+        ""
+    } else {
+        """<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>"""
+    }
     val headEnd = rawHtml.indexOf("</head>", ignoreCase = true)
     val withStyle = if (headEnd >= 0) {
-        rawHtml.substring(0, headEnd) + commonCss + rawHtml.substring(headEnd)
+        rawHtml.substring(0, headEnd) + viewportMeta + commonCss + rawHtml.substring(headEnd)
     } else {
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"/>$commonCss</head><body>$rawHtml</body></html>"
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"/>$viewportMeta$commonCss</head><body>$rawHtml</body></html>"
     }
     if (paginationScript.isEmpty()) return withStyle
     val bodyEnd = withStyle.lastIndexOf("</body>", ignoreCase = true)
