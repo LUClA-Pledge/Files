@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.core.content.edit
 import java8.nio.file.Path
+import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 
@@ -17,6 +18,7 @@ object ReadingProgressStore {
     private const val MAX_ENTRIES = 500
     private const val PREFIX_PDF = "pdf_"
     private const val PREFIX_EPUB = "epub_"
+    private const val PREFIX_EPUB_BOOKMARKS = "epub_bm_"
     private const val PREFIX_COMIC = "comic_"
 
     data class PdfProgress(
@@ -29,6 +31,13 @@ object ReadingProgressStore {
         val chapterIndex: Int,
         val scrollFraction: Float,
         val textZoomPercent: Int
+    )
+
+    data class EpubBookmark(
+        val chapterIndex: Int,
+        val chapterTitle: String,
+        val fraction: Float,
+        val createdAt: Long
     )
 
     data class ComicProgress(
@@ -104,6 +113,44 @@ object ReadingProgressStore {
             .put("zoom", textZoomPercent.coerceIn(60, 220))
             .put("updatedAt", System.currentTimeMillis())
         writeJson(context, PREFIX_EPUB + key, json)
+    }
+
+    fun getEpubBookmarks(context: Context, path: Path?, uri: Uri?): List<EpubBookmark> {
+        val key = documentKey(path, uri) ?: return emptyList()
+        val raw = prefs(context).getString(PREFIX_EPUB_BOOKMARKS + key, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        EpubBookmark(
+                            chapterIndex = o.optInt("chapter", 0).coerceAtLeast(0),
+                            chapterTitle = o.optString("title", ""),
+                            fraction = o.optDouble("fraction", 0.0).toFloat().coerceIn(0f, 1f),
+                            createdAt = o.optLong("createdAt", 0L)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveEpubBookmarks(context: Context, path: Path?, uri: Uri?, bookmarks: List<EpubBookmark>) {
+        val key = documentKey(path, uri) ?: return
+        val arr = JSONArray()
+        for (bm in bookmarks) {
+            arr.put(
+                JSONObject()
+                    .put("chapter", bm.chapterIndex)
+                    .put("title", bm.chapterTitle)
+                    .put("fraction", bm.fraction.toDouble())
+                    .put("createdAt", bm.createdAt)
+            )
+        }
+        prefs(context).edit {
+            putString(PREFIX_EPUB_BOOKMARKS + key, arr.toString())
+        }
     }
 
     fun getComicProgress(context: Context, path: Path): ComicProgress? {

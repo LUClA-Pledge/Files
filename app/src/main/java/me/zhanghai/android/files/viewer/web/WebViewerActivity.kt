@@ -53,6 +53,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import java8.nio.file.Files
 import java8.nio.file.LinkOption
 import java8.nio.file.Path
@@ -177,7 +179,24 @@ private fun WebViewerScreen(path: Path?, uri: Uri?, mimeType: String) {
     var loadProgress by remember { mutableIntStateOf(100) }
     var htmlContent by remember(path, uri, isDark) { mutableStateOf<String?>(null) }
     var contentVersion by remember { mutableIntStateOf(0) }
+    var reloadToken by remember(path, uri) { mutableIntStateOf(0) }
+    var lastFileSignature by remember(path) { mutableStateOf<Pair<Long, Long>?>(null) }
     var errorMessage by remember(path, uri) { mutableStateOf<String?>(null) }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (path != null) {
+            val sig = runCatching {
+                Files.getLastModifiedTime(path, LinkOption.NOFOLLOW_LINKS).toMillis() to
+                    Files.size(path)
+            }.getOrNull()
+            if (sig != null) {
+                if (lastFileSignature != null && lastFileSignature != sig) {
+                    reloadToken++
+                }
+                lastFileSignature = sig
+            }
+        }
+    }
 
     val hideSystemBars = if (isReadingDoc) {
         isReadingImmersive && !isReadingTopBarVisible
@@ -194,7 +213,7 @@ private fun WebViewerScreen(path: Path?, uri: Uri?, mimeType: String) {
         }
     }
 
-    LaunchedEffect(path, uri, isDark, mode) {
+    LaunchedEffect(path, uri, isDark, mode, reloadToken) {
         htmlContent = null
         errorMessage = null
         try {
@@ -283,6 +302,7 @@ private fun WebViewerScreen(path: Path?, uri: Uri?, mimeType: String) {
                     ) {
                         val editIntent = TextEditorActivity::class.createIntent().apply {
                             extraPath = path
+                            putExtra(TextEditorActivity.EXTRA_START_IN_EDIT_MODE, true)
                         }
                         context.startActivitySafe(editIntent)
                     }

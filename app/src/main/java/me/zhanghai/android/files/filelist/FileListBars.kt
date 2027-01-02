@@ -69,6 +69,7 @@ import me.zhanghai.android.files.ui.MenuItem
 import me.zhanghai.android.files.ui.OverflowMenu
 import me.zhanghai.android.files.ui.RoundedDropdownMenu
 import me.zhanghai.android.files.ui.appTopAppBarColors
+import me.zhanghai.android.files.viewer.converter.FormatConverter
 import me.zhanghai.android.files.ui.rememberTextFieldKeyboard
 
 /** The colors of the app bar, which change once the list is scrolled. */
@@ -266,6 +267,9 @@ private fun SelectionActions(
     OverflowMenu(controller.overflowMenuRequests) { dismiss ->
         val canExtract = selectedFiles.all { it.isArchiveFile }
         val canArchive = !currentPath.fileSystem.isReadOnly
+        val canMergeEpub = !currentPath.fileSystem.isReadOnly &&
+            selectedFiles.none { it.attributes.isDirectory } &&
+            FormatConverter.canMergeToEpub(selectedFiles.map { it.name })
         if (canExtract) {
             MenuItem(
                 R.drawable.extract_icon_control_normal_24dp,
@@ -284,7 +288,16 @@ private fun SelectionActions(
                 controller.showCreateArchiveDialog(selectedFiles)
             }
         }
-        if (canExtract || canArchive) {
+        if (canMergeEpub) {
+            MenuItem(
+                R.drawable.archive_icon_control_normal_24dp,
+                stringResource(R.string.format_convert_merge_action)
+            ) {
+                dismiss()
+                controller.showConvertFormatDialog(selectedFiles)
+            }
+        }
+        if (canExtract || canArchive || canMergeEpub) {
             MenuDivider()
         }
         MenuItem(

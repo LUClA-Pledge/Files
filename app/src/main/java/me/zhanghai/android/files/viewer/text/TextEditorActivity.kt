@@ -137,12 +137,26 @@ class TextEditorActivity : AppActivity() {
 
     @Composable
     override fun Content() {
-        TextEditorScreen(viewModel { TextEditorViewModel(file) }, onFinish = { finish() })
+        val startInEditMode = intent.getBooleanExtra(EXTRA_START_IN_EDIT_MODE, false)
+        TextEditorScreen(
+            viewModel = viewModel { TextEditorViewModel(file) },
+            startInEditMode = startInEditMode,
+            onFinish = { finish() }
+        )
+    }
+
+    companion object {
+        const val EXTRA_START_IN_EDIT_MODE =
+            "me.zhanghai.android.files.viewer.text.extra.START_IN_EDIT_MODE"
     }
 }
 
 @Composable
-private fun TextEditorScreen(viewModel: TextEditorViewModel, onFinish: () -> Unit) {
+private fun TextEditorScreen(
+    viewModel: TextEditorViewModel,
+    startInEditMode: Boolean = false,
+    onFinish: () -> Unit
+) {
     val context = LocalContext.current
     val activity = LocalActivity.current
     val view = LocalView.current
@@ -201,12 +215,27 @@ private fun TextEditorScreen(viewModel: TextEditorViewModel, onFinish: () -> Uni
     BackHandler(enabled = isEditMode) {
         if (isTextChanged) {
             isCloseDialogShown = true
+        } else if (startInEditMode) {
+            onFinish()
         } else {
             viewModel.exitEditMode()
         }
     }
 
     val document = (documentState as? DataState.Success)?.data
+    var hasAutoEnteredEditMode by rememberSaveable(file, startInEditMode) { mutableStateOf(false) }
+    LaunchedEffect(document, startInEditMode) {
+        if (startInEditMode && !hasAutoEnteredEditMode && document != null) {
+            hasAutoEnteredEditMode = true
+            if (document.isEditable) {
+                viewModel.enterEditMode { ok ->
+                    if (!ok) context.showToast(R.string.text_editor_file_too_large)
+                }
+            } else {
+                context.showToast(R.string.text_editor_file_too_large)
+            }
+        }
+    }
     val initialPos = remember(file) { TextReadingPrefs.getReadingPosition(context, file) }
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = initialPos.first,
@@ -610,7 +639,7 @@ private fun TextEditorScreen(viewModel: TextEditorViewModel, onFinish: () -> Uni
             otherActionText = stringResource(R.string.discard),
             onOtherAction = {
                 viewModel.isTextChanged.value = false
-                if (isEditMode) {
+                if (isEditMode && !startInEditMode) {
                     viewModel.exitEditMode()
                 } else {
                     onFinish()

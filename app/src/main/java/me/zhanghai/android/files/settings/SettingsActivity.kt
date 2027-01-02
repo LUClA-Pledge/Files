@@ -245,6 +245,12 @@ private data object ViewersSettingsDestination : Destination {
                 stringResource(R.string.settings_html_viewer_fullscreen_summary),
                 icon = painterResource(R.drawable.fullscreen_icon_white_24dp)
             )
+            SettingSwitchPreference(
+                Settings.IMAGE_PAGER_DEPTH_TRANSITION,
+                stringResource(R.string.settings_image_pager_depth_transition_title),
+                stringResource(R.string.settings_image_pager_depth_transition_summary),
+                icon = painterResource(R.drawable.file_image_icon)
+            )
             ViewerCachePreference()
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
                 SettingSwitchPreference(

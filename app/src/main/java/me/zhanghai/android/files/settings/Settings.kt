@@ -291,6 +291,12 @@ object Settings {
             R.bool.pref_default_value_html_viewer_fullscreen
         )
 
+    val IMAGE_PAGER_DEPTH_TRANSITION: Setting<Boolean> =
+        BooleanSetting(
+            R.string.pref_key_image_pager_depth_transition,
+            R.bool.pref_default_value_image_pager_depth_transition
+        )
+
     val VIDEO_AUTO_PLAY: Setting<Boolean> =
         BooleanSetting(
             R.string.pref_key_video_auto_play,

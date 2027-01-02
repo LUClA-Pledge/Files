@@ -47,6 +47,7 @@ import me.zhanghai.android.files.util.ParcelableParceler
 import me.zhanghai.android.files.util.asFileNameOrNull
 import me.zhanghai.android.files.util.asPathNameOrNull
 import me.zhanghai.android.files.util.takeIfNotEmpty
+import me.zhanghai.android.files.viewer.converter.FormatConvertDialog
 import java.net.URI
 
 /** The dialogs of the file list, saved across recreations while they're shown. */
@@ -68,6 +69,12 @@ sealed interface FileListDialog : Parcelable {
 
     @Parcelize
     class CreateArchive(val files: FileItemSet) : FileListDialog
+
+    @Parcelize
+    class ConvertFormat(
+        val files: FileItemSet,
+        val outputDir: @WriteWith<ParcelableParceler> Path
+    ) : FileListDialog
 
     @Parcelize
     class TransferToStorage(val files: FileItemSet, val isCopy: Boolean) : FileListDialog
@@ -139,6 +146,16 @@ fun FileListDialogHost(
                 files = dialog.files,
                 hasFileWithName = controller::hasFileWithName,
                 onConfirm = controller::archive,
+                onDismissRequest = onDismissRequest
+            )
+        is FileListDialog.ConvertFormat ->
+            FormatConvertDialog(
+                files = dialog.files.toList(),
+                outputDir = dialog.outputDir,
+                onSuccess = {
+                    controller.clearSelectedFiles()
+                    controller.refresh()
+                },
                 onDismissRequest = onDismissRequest
             )
         is FileListDialog.TransferToStorage ->

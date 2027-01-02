@@ -94,6 +94,7 @@ import me.zhanghai.android.files.app.Destination
 import me.zhanghai.android.files.app.LocalNavigator
 import me.zhanghai.android.files.file.asFileSize
 import me.zhanghai.android.files.filelist.LocalFileListNavigationBridge
+import me.zhanghai.android.files.settings.Settings
 import me.zhanghai.android.files.theme.LocalAppColors
 import me.zhanghai.android.files.ui.ActionButton
 import me.zhanghai.android.files.ui.MediaViewerError
@@ -268,18 +269,24 @@ private fun GalleryViewerScreen(media: List<GalleryMedia>, initialMediaId: Long)
             }
             .focusable()
     ) {
-        HorizontalPager(
+    val useDepthTransition by Settings.IMAGE_PAGER_DEPTH_TRANSITION.flow.collectAsStateWithLifecycle()
+    HorizontalPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize(),
+            pageSpacing = if (useDepthTransition) 0.dp else 16.dp,
             userScrollEnabled = !(currentMedia.isVideo && !isUiShown),
             beyondViewportPageCount = 1,
             key = { media[it].id }
         ) { page ->
             val pageMedia = media[page]
-            // Pages on the right are drawn behind the current one.
-            val pageModifier = Modifier
-                .zIndex(-page.toFloat())
-                .depthPageTransition(pagerState, page)
+            // Pages on the right are drawn behind the current one in cover/depth mode.
+            val pageModifier = if (useDepthTransition) {
+                Modifier
+                    .zIndex(-page.toFloat())
+                    .depthPageTransition(pagerState, page)
+            } else {
+                Modifier
+            }
             val toggleUi = { isUiShown = !isUiShown }
             if (pageMedia.isVideo) {
                 GalleryVideoPage(
@@ -364,6 +371,19 @@ private fun GalleryViewerScreen(media: List<GalleryMedia>, initialMediaId: Long)
                             ) {
                                 dismiss()
                                 isDetailsShown = true
+                            }
+                            MenuItem(
+                                iconRes = null,
+                                title = stringResource(
+                                    if (useDepthTransition) {
+                                        R.string.image_pager_switch_to_slide
+                                    } else {
+                                        R.string.image_pager_switch_to_cover
+                                    }
+                                )
+                            ) {
+                                dismiss()
+                                Settings.IMAGE_PAGER_DEPTH_TRANSITION.putValue(!useDepthTransition)
                             }
                             MenuItem(
                                 R.drawable.delete_icon_control_normal_24dp,

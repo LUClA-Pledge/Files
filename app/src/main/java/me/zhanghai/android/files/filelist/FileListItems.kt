@@ -88,12 +88,14 @@ import me.zhanghai.android.files.ui.RoundedDropdownMenu
 import me.zhanghai.android.files.ui.cachedIconPainter
 import me.zhanghai.android.files.ui.ignoreClickKeyRepeat
 import me.zhanghai.android.files.ui.onMenuKey
+import me.zhanghai.android.files.viewer.converter.FormatConverter
 
 /** What the menu of a file can do. */
 interface FileItemActions {
     fun openFileWith(file: FileItem)
     fun openFileInNewTab(file: FileItem)
     fun openFileAsHex(file: FileItem)
+    fun showConvertFormatDialog(file: FileItem)
     fun locateFileInFolder(file: FileItem)
     fun cutFile(file: FileItem)
     fun copyFile(file: FileItem)
@@ -635,6 +637,13 @@ private fun FileItemMenuItems(
             stringResource(R.string.viewer_open_as_hex),
             actions::openFileAsHex
         )
+        if (!isPicking && !isReadOnly && FormatConverter.canConvertSingle(file.name)) {
+            Item(
+                R.drawable.archive_icon_control_normal_24dp,
+                stringResource(R.string.format_convert_action),
+                actions::showConvertFormatDialog
+            )
+        }
     }
     if (!isPicking || !isReadOnly) {
         MenuDivider()

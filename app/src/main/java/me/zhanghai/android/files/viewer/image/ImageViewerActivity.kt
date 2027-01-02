@@ -49,7 +49,9 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.request.ImageRequest
 import java8.nio.file.Path
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +66,7 @@ import me.zhanghai.android.files.app.AppActivity
 import me.zhanghai.android.files.file.fileProviderPath
 import me.zhanghai.android.files.file.fileProviderUri
 import me.zhanghai.android.files.provider.common.delete
+import me.zhanghai.android.files.settings.Settings
 import me.zhanghai.android.files.ui.ActionButton
 import me.zhanghai.android.files.ui.ConfirmationDialog
 import me.zhanghai.android.files.ui.MediaViewerError
@@ -154,18 +157,24 @@ private fun ImageViewerScreen(initialPaths: List<Path>, initialPosition: Int) {
             }
             .focusable()
     ) {
+        val useDepthTransition by Settings.IMAGE_PAGER_DEPTH_TRANSITION.flow.collectAsStateWithLifecycle()
         HorizontalPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize(),
+            pageSpacing = if (useDepthTransition) 0.dp else 16.dp,
             beyondViewportPageCount = 1,
             key = { paths[it] }
         ) { page ->
             ImageViewerPage(
                 path = paths[page],
-                // Pages on the right are drawn behind the current one.
-                modifier = Modifier
-                    .zIndex(-page.toFloat())
-                    .depthPageTransition(pagerState, page),
+                // Pages on the right are drawn behind the current one in cover/depth mode.
+                modifier = if (useDepthTransition) {
+                    Modifier
+                        .zIndex(-page.toFloat())
+                        .depthPageTransition(pagerState, page)
+                } else {
+                    Modifier
+                },
                 onClick = { isSystemUiShown = !isSystemUiShown }
             )
         }
@@ -197,6 +206,19 @@ private fun ImageViewerScreen(initialPaths: List<Path>, initialPosition: Int) {
                         }
                     }
                     OverflowMenu { dismiss ->
+                        MenuItem(
+                            iconRes = null,
+                            title = stringResource(
+                                if (useDepthTransition) {
+                                    R.string.image_pager_switch_to_slide
+                                } else {
+                                    R.string.image_pager_switch_to_cover
+                                }
+                            )
+                        ) {
+                            dismiss()
+                            Settings.IMAGE_PAGER_DEPTH_TRANSITION.putValue(!useDepthTransition)
+                        }
                         MenuItem(
                             R.drawable.share_icon_control_normal_24dp,
                             stringResource(R.string.share)

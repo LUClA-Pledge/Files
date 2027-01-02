@@ -809,6 +809,15 @@ class FileListController(
         dialog = FileListDialog.CreateArchive(files)
     }
 
+    override fun showConvertFormatDialog(file: FileItem) {
+        showConvertFormatDialog(fileItemSetOf(file))
+    }
+
+    fun showConvertFormatDialog(files: FileItemSet) {
+        val outputDir = files.firstOrNull()?.path?.parent ?: currentPath
+        dialog = FileListDialog.ConvertFormat(files, outputDir)
+    }
+
     fun archive(files: FileItemSet, name: String, type: ArchiveType, password: String?) {
         val archiveFile = currentPath.resolve(name)
         FileJobService.archive(

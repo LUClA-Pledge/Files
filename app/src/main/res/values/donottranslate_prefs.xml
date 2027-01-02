@@ -95,6 +95,8 @@
     <integer name="pref_default_value_viewer_cache_max_mb">512</integer>
     <string name="pref_key_html_viewer_fullscreen">key_html_viewer_fullscreen</string>
     <bool name="pref_default_value_html_viewer_fullscreen">true</bool>
+    <string name="pref_key_image_pager_depth_transition">key_image_pager_depth_transition</string>
+    <bool name="pref_default_value_image_pager_depth_transition">false</bool>
     <string name="pref_key_video_auto_play">key_video_auto_play</string>
     <bool name="pref_default_value_video_auto_play">true</bool>
     <string name="pref_key_video_loop">key_video_loop</string>

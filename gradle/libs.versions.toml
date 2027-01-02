@@ -73,6 +73,7 @@ guava-listenablefuture = { module = "com.google.guava:listenablefuture", version
 # dev.chrisbanes.insetter:insetter 0.6.0 makes insets unstable when entering immersive.
 jcifs-ng = { module = "eu.agno3.jcifs:jcifs-ng", version = "2.1.10" }
 juniversalchardet = { module = "com.github.albfernandez:juniversalchardet", version = "2.5.2" }
+jsoup = { module = "org.jsoup:jsoup", version = "1.18.3" }
 libsu-service = { module = "com.github.topjohnwu.libsu:service", version = "6.0.0" }
 # LicensesDialog 2.2.0 pulls in androidx.webkit and uses setForceDark() instead of correctly setting
 # colors.
