@@ -18,6 +18,9 @@ object ReadingProgressStore {
     private const val PREFIX_PDF = "pdf_"
     private const val PREFIX_EPUB = "epub_"
     private const val PREFIX_COMIC = "comic_"
+    private const val EBOOK_SETTINGS = "ebook_reading_prefs"
+    private const val KEY_EBOOK_ZOOM = "text_zoom"
+    val ebookZoomRange = 70..220
 
     data class PdfProgress(
         val page: Int,
@@ -28,7 +31,6 @@ object ReadingProgressStore {
     data class EpubProgress(
         val chapterIndex: Int,
         val scrollFraction: Float,
-        val textZoomPercent: Int,
         // Legacy records measured the scrollable range, not the full chapter height.
         val anchorFraction: Float? = null
     )
@@ -81,13 +83,36 @@ object ReadingProgressStore {
         writeJson(context, PREFIX_PDF + key, json)
     }
 
+    // Keep the shared preference outside the bounded, per-document progress history.
+    private fun ebookSettings(context: Context) =
+        context.applicationContext.getSharedPreferences(EBOOK_SETTINGS, Context.MODE_PRIVATE)
+
+    fun getEbookTextZoom(context: Context): Int {
+        val settings = ebookSettings(context)
+        if (settings.contains(KEY_EBOOK_ZOOM)) {
+            return settings.getInt(KEY_EBOOK_ZOOM, 105).coerceIn(ebookZoomRange)
+        }
+        // Import once, without changing old records or letting an older book reset the size.
+        val latest = prefs(context).all.asSequence()
+            .filter { it.key.startsWith(PREFIX_EPUB) }
+            .mapNotNull { (_, value) -> (value as? String)?.let { runCatching { JSONObject(it) }.getOrNull() } }
+            .filter { it.optLong("updatedAt") > 0 && it.optInt("zoom") in 60..ebookZoomRange.last }
+            .maxByOrNull { it.optLong("updatedAt") }
+        val zoom = (latest?.optInt("zoom") ?: 105).coerceIn(ebookZoomRange)
+        setEbookTextZoom(context, zoom)
+        return zoom
+    }
+
+    fun setEbookTextZoom(context: Context, zoom: Int) {
+        ebookSettings(context).edit { putInt(KEY_EBOOK_ZOOM, zoom.coerceIn(ebookZoomRange)) }
+    }
+
     fun getEpubProgress(context: Context, path: Path?, uri: Uri?): EpubProgress? {
         val key = documentKey(path, uri) ?: return null
         val json = readJson(context, PREFIX_EPUB + key) ?: return null
         return EpubProgress(
             chapterIndex = json.optInt("chapter", 0).coerceAtLeast(0),
             scrollFraction = json.optDouble("scroll", 0.0).toFloat().coerceIn(0f, 1f),
-            textZoomPercent = json.optInt("zoom", 105).coerceIn(60, 220),
             anchorFraction = json.optDouble("anchor", Double.NaN).toFloat()
                 .takeIf { it in 0f..1f }
         )
@@ -99,14 +124,12 @@ object ReadingProgressStore {
         uri: Uri?,
         chapterIndex: Int,
         scrollFraction: Float,
-        textZoomPercent: Int,
         anchorFraction: Float? = null
     ) {
         val key = documentKey(path, uri) ?: return
         val json = JSONObject()
             .put("chapter", chapterIndex.coerceAtLeast(0))
             .put("scroll", scrollFraction.coerceIn(0f, 1f).toDouble())
-            .put("zoom", textZoomPercent.coerceIn(60, 220))
             .put("updatedAt", System.currentTimeMillis())
         if (anchorFraction != null) json.put("anchor", anchorFraction.coerceIn(0f, 1f).toDouble())
         writeJson(context, PREFIX_EPUB + key, json)

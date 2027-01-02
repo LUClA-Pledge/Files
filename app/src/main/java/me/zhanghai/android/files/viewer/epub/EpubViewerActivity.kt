@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -48,6 +49,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -182,14 +184,14 @@ private fun EpubViewerScreen(path: Path?, uri: Uri?, declaredType: String?) {
     var chapterIndex by rememberSaveable(path, uri) {
         mutableIntStateOf(initialProgress?.chapterIndex ?: 0)
     }
-    var textZoomPercent by rememberSaveable(path, uri) {
-        mutableIntStateOf(initialProgress?.textZoomPercent ?: 105)
+    var textZoomPercent by remember(context) {
+        mutableIntStateOf(ReadingProgressStore.getEbookTextZoom(context))
     }
     var progress by remember(path, uri) { mutableStateOf<ReadingProgressStore.EpubProgress?>(null) }
     var reader by remember(path, uri) { mutableStateOf<ContinuousReaderView?>(null) }
     var isTocShown by remember { mutableStateOf(false) }
     var isBarsVisible by rememberSaveable { mutableStateOf(false) }
-    var isImmersive by rememberSaveable { mutableStateOf(false) }
+    var isImmersive by rememberSaveable { mutableStateOf(true) }
 
     val hideSystemBars = isImmersive && !isBarsVisible
     ReadingSystemBarsEffect(hideSystemBars = hideSystemBars)
@@ -203,13 +205,19 @@ private fun EpubViewerScreen(path: Path?, uri: Uri?, declaredType: String?) {
         reader?.jumpTo(index)
     }
 
+    fun changeZoom(value: Int, persist: Boolean = true) {
+        textZoomPercent = value.coerceIn(ReadingProgressStore.ebookZoomRange)
+        if (persist) ReadingProgressStore.setEbookTextZoom(context, textZoomPercent)
+    }
+
     fun save(position: ReadingProgressStore.EpubProgress) {
         ReadingProgressStore.saveEpubProgress(
             context, path, uri, position.chapterIndex, position.scrollFraction,
-            position.textZoomPercent, position.anchorFraction
+            position.anchorFraction
         )
     }
     LifecycleStartEffect(path, uri) {
+        textZoomPercent = ReadingProgressStore.getEbookTextZoom(context)
         onStopOrDispose { progress?.let(::save) }
     }
     LaunchedEffect(path, uri) {
@@ -300,6 +308,7 @@ private fun EpubViewerScreen(path: Path?, uri: Uri?, declaredType: String?) {
                             )
                         } else {
                             key(book, bgHex, fgHex, accentHex) {
+                                var loadingOffset by remember { mutableStateOf<Int?>(0) }
                                 AndroidView(
                                     factory = { ctx ->
                                         ContinuousReaderView(
@@ -311,7 +320,8 @@ private fun EpubViewerScreen(path: Path?, uri: Uri?, declaredType: String?) {
                                             },
                                             onToggleBars = { isBarsVisible = !isBarsVisible },
                                             onReading = { isBarsVisible = false },
-                                            onZoom = { textZoomPercent = it }
+                                            onZoom = ::changeZoom,
+                                            onLoadingOffset = { loadingOffset = it }
                                         ).also { reader = it }
                                     },
                                     update = { it.setZoom(textZoomPercent) },
@@ -321,6 +331,11 @@ private fun EpubViewerScreen(path: Path?, uri: Uri?, declaredType: String?) {
                                     },
                                     modifier = Modifier.fillMaxSize()
                                 )
+                                loadingOffset?.let { dy ->
+                                    CircularProgressIndicator(
+                                        Modifier.align(Alignment.Center).offset { IntOffset(0, dy) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -351,11 +366,11 @@ private fun EpubViewerScreen(path: Path?, uri: Uri?, declaredType: String?) {
                                 OverflowMenu { dismiss ->
                                     MenuItem(null, stringResource(R.string.viewer_font_larger)) {
                                         dismiss()
-                                        textZoomPercent = (textZoomPercent + 15).coerceAtMost(200)
+                                        changeZoom(textZoomPercent + 15)
                                     }
                                     MenuItem(null, stringResource(R.string.viewer_font_smaller)) {
                                         dismiss()
-                                        textZoomPercent = (textZoomPercent - 15).coerceAtLeast(70)
+                                        changeZoom(textZoomPercent - 15)
                                     }
                                     MenuItem(
                                         null,
@@ -466,12 +481,22 @@ private fun EpubViewerScreen(path: Path?, uri: Uri?, declaredType: String?) {
     }
 }
 
-private fun injectThemeStyle(rawHtml: String, bgHex: String, fgHex: String, accentHex: String): String {
+internal fun injectThemeStyle(
+    rawHtml: String, bgHex: String, fgHex: String, accentHex: String,
+    fontFamily: String = "system-ui, sans-serif"
+): String {
     val css = """
         <style>
         html, body { background: $bgHex !important; color: $fgHex !important;
+                     font-family: $fontFamily !important; font-size: 16px !important;
                      line-height: 1.7; padding: 0; margin: 0; word-wrap: break-word; }
         body { padding: 12px 20px; }
+        body p, body div, body li, body blockquote, body section, body article {
+            font-family: $fontFamily !important; font-size: 1rem !important;
+        }
+        body span, body font, body a, body b, body strong, body i, body em {
+            font-family: inherit !important; font-size: inherit !important;
+        }
         a { color: $accentHex !important; }
         img, svg { max-width: 100% !important; height: auto !important; }
         </style>

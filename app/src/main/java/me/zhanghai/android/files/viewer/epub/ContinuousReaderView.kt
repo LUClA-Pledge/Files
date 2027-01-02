@@ -15,7 +15,6 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.OverScroller
-import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import kotlinx.coroutines.CancellationException
@@ -26,6 +25,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.zhanghai.android.files.R
+import me.zhanghai.android.files.viewer.common.ReadingProgressStore
 import me.zhanghai.android.files.viewer.common.ReadingProgressStore.EpubProgress
 import me.zhanghai.android.files.viewer.common.attachReadingGestures
 import java.io.ByteArrayInputStream
@@ -41,7 +41,8 @@ internal class ContinuousReaderView(
     private val onProgress: (EpubProgress) -> Unit,
     private val onToggleBars: () -> Unit,
     private val onReading: () -> Unit,
-    private val onZoom: (Int) -> Unit
+    private val onZoom: (Int, Boolean) -> Unit,
+    private val onLoadingOffset: (Int?) -> Unit
 ) : ScrollView(context) {
     private val scope = MainScope()
     private val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
@@ -64,9 +65,14 @@ internal class ContinuousReaderView(
         }
 
         override fun onScale(detector: ScaleGestureDetector): Boolean {
-            size = (size * detector.scaleFactor).coerceIn(70f, 220f)
-            onZoom(size.roundToInt())
+            val range = ReadingProgressStore.ebookZoomRange
+            size = (size * detector.scaleFactor).coerceIn(range.first.toFloat(), range.last.toFloat())
+            onZoom(size.roundToInt(), false)
             return true
+        }
+
+        override fun onScaleEnd(detector: ScaleGestureDetector) {
+            onZoom(size.roundToInt(), true)
         }
     }).apply { isQuickScaleEnabled = false }
 
@@ -76,11 +82,11 @@ internal class ContinuousReaderView(
         descendantFocusability = FOCUS_BEFORE_DESCENDANTS
         addView(column, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         val index = (initial?.chapterIndex ?: 0).coerceIn(0, lastIndex)
-        seek(initial?.copy(chapterIndex = index) ?: EpubProgress(index, 0f, zoom))
+        seek(initial?.copy(chapterIndex = index) ?: EpubProgress(index, 0f))
     }
 
     fun jumpTo(index: Int) {
-        if (!released && index in book.chapters.indices) seek(EpubProgress(index, 0f, zoom))
+        if (!released && index in book.chapters.indices) seek(EpubProgress(index, 0f))
     }
 
     private fun seek(position: EpubProgress) {
@@ -148,7 +154,7 @@ internal class ContinuousReaderView(
         if (pending != null || height == 0) return
         val page = pageAt(scrollY + height / 3) ?: return
         if (page.ready && page.height > 0) {
-            onProgress(ChapterWindow.progress(page.index, scrollY - page.top, page.height, height, zoom))
+            onProgress(ChapterWindow.progress(page.index, scrollY - page.top, page.height, height))
         }
     }
 
@@ -158,7 +164,7 @@ internal class ContinuousReaderView(
         val oldLine = previousHeight / 3
         val oldPage = pages.firstOrNull { it.height > 0 && scrollY + oldLine in it.top until it.bottom }
         val oldPosition = oldPage?.takeIf { previousHeight > 0 && it.ready }?.let {
-            ChapterWindow.progress(it.index, scrollY - it.top, it.height, previousHeight, zoom)
+            ChapterWindow.progress(it.index, scrollY - it.top, it.height, previousHeight)
         }
         val oldOffset = oldPage?.let { scrollY - it.top } ?: 0
         adjusting = true
@@ -187,11 +193,24 @@ internal class ContinuousReaderView(
     private val maintain = Runnable {
         scheduled = false
         if (released || height == 0 || pages.isEmpty()) return@Runnable
-        val first = pageAt(scrollY)?.index ?: return@Runnable
-        val last = pageAt(scrollY + height - 1)?.index ?: return@Runnable
-        val target = pending?.chapterIndex ?: first
-        val visible = minOf(first, target)..maxOf(last, target)
-        updateWindow(ChapterWindow.around(visible, lastIndex + 1))
+        val target = pending?.let { position -> pages.firstOrNull { it.index == position.chapterIndex } }
+        if (target != null && !target.ready) {
+            // A failed target has its own retry button. Never expand from initial placeholders.
+            onLoadingOffset(if (target.settled) null else 0)
+            return@Runnable
+        }
+        val first = pageAt(scrollY) ?: return@Runnable
+        val last = pageAt(scrollY + height - 1) ?: return@Runnable
+        // Only show a local indicator if a visible, unfinished page has room for it.
+        val loading = pages.firstOrNull {
+            !it.settled && minOf(it.bottom, scrollY + height) - maxOf(it.top, scrollY) >= dp(48)
+        }
+        onLoadingOffset(loading?.let {
+            (maxOf(0, it.top - scrollY) + minOf(height, it.bottom - scrollY) - height) / 2
+        })
+        val index = target?.index ?: first.index
+        val visible = minOf(first.index, index)..maxOf(last.index, index)
+        updateWindow(ChapterWindow.around(visible, lastIndex + 1, first.settled, last.settled))
     }
 
     private fun scheduleWindow() {
@@ -232,7 +251,6 @@ internal class ContinuousReaderView(
 
     private inner class Page(val index: Int) : LinearLayout(context) {
         private val frame = FrameLayout(context)
-        private val spinner = ProgressBar(context)
         private var job: Job? = null
         var browser: WebView? = null
         var ready = false
@@ -256,7 +274,6 @@ internal class ContinuousReaderView(
         fun load() {
             settled = false
             frame.removeAllViews()
-            frame.addView(spinner, FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER))
             job = scope.launch {
                 try {
                     val html = withContext(Dispatchers.IO) { style(book.readChapterHtml(index)) }
@@ -283,6 +300,8 @@ internal class ContinuousReaderView(
         private fun display(html: String) {
             val view = WebView(context)
             browser = view
+            // Tapping text must not focus and reveal the entire chapter. Keep keyboard focus.
+            view.isFocusableInTouchMode = false
             view.setBackgroundColor(Color.TRANSPARENT)
             view.overScrollMode = OVER_SCROLL_NEVER
             view.isVerticalScrollBarEnabled = false
@@ -318,7 +337,6 @@ internal class ContinuousReaderView(
                             if (browser !== view) return
                             ready = true
                             settled = true
-                            frame.removeView(spinner)
                             requestLayout()
                         }
                     })

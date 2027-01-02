@@ -12,15 +12,24 @@ class ChapterWindowTest {
         assertEquals(1998..1999, ChapterWindow.around(1999..1999, 2000))
     }
 
+    @Test fun placeholdersOnlyBlockExpansionOnTheirOwnSide() {
+        val visible = 4..6
+        assertEquals(visible, ChapterWindow.around(visible, 50, false, false))
+        assertEquals(3..6, ChapterWindow.around(visible, 50, true, false))
+        assertEquals(4..7, ChapterWindow.around(visible, 50, false, true))
+        assertEquals(3..7, ChapterWindow.around(visible, 50, true, true))
+        assertEquals(0..1, ChapterWindow.around(0..1, 50, true, false))
+    }
+
     @Test fun existingProgressStillUsesScrollableHeight() {
-        val old = EpubProgress(2, 0.75f, 115)
+        val old = EpubProgress(2, 0.75f)
         assertEquals(900, ChapterWindow.offset(old, 2100, 900))
         assertEquals(0, ChapterWindow.offset(old, 300, 900))
     }
 
     @Test fun restoreWhileTwoChaptersShareTheScreen() {
         // The next chapter starts 220 px below the top; the reading line is 80 px inside it.
-        val saved = ChapterWindow.progress(7, -220, 400, 900, 105)
+        val saved = ChapterWindow.progress(7, -220, 400, 900)
         assertEquals(0f, saved.scrollFraction)
         assertEquals(0.2f, saved.anchorFraction)
         assertEquals(-220, ChapterWindow.offset(saved, 400, 900))
@@ -28,7 +37,7 @@ class ChapterWindowTest {
     }
 
     @Test fun anchorSurvivesWindowChangesAndRotation() {
-        val saved = ChapterWindow.progress(4, 2700, 6000, 900, 100)
+        val saved = ChapterWindow.progress(4, 2700, 6000, 900)
         assertEquals(2700, ChapterWindow.offset(saved, 6000, 900))
         assertEquals(1300, ChapterWindow.offset(saved, 3000, 600))
         for (previousChapterHeight in listOf(0, 240, 32000)) {
