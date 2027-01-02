@@ -119,8 +119,8 @@ object ReadingProgressStore {
         writeJson(context, PREFIX_EPUB + key, json)
     }
 
-    private fun parseBookmarksJson(raw: String?): List<EpubBookmark> {
-        if (raw.isNullOrBlank()) return emptyList()
+    private fun parseBookmarksJsonOrNull(raw: String): List<EpubBookmark>? {
+        if (raw.isBlank()) return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             buildList(arr.length()) {
@@ -136,7 +136,7 @@ object ReadingProgressStore {
                     )
                 }
             }
-        }.getOrDefault(emptyList())
+        }.getOrNull()
     }
 
     private fun encodeBookmarksJson(bookmarks: List<EpubBookmark>): String {
@@ -157,12 +157,17 @@ object ReadingProgressStore {
         val key = documentKey(path, uri) ?: return emptyList()
         val fullKey = PREFIX_EPUB_BOOKMARKS + key
         val bmPrefs = bookmarkPrefs(context)
-        val currentList = parseBookmarksJson(bmPrefs.getString(fullKey, null))
+        val currentRaw = bmPrefs.getString(fullKey, null)
+        val currentList = if (currentRaw != null) parseBookmarksJsonOrNull(currentRaw) else emptyList()
 
         val legacyPrefs = prefs(context)
         val legacyRaw = legacyPrefs.getString(fullKey, null)
         if (legacyRaw != null) {
-            val legacyList = parseBookmarksJson(legacyRaw)
+            val legacyList = parseBookmarksJsonOrNull(legacyRaw)
+            // If either stored JSON is corrupted, preserve raw records without overwriting or deleting.
+            if (currentList == null || legacyList == null) {
+                return currentList ?: legacyList ?: emptyList()
+            }
             val seen = HashSet<Triple<Int, Int, Long>>()
             val merged = ArrayList<EpubBookmark>(currentList.size + legacyList.size)
             for (bm in currentList + legacyList) {
@@ -178,7 +183,7 @@ object ReadingProgressStore {
             }
             return merged
         }
-        return currentList
+        return currentList ?: emptyList()
     }
 
     fun saveEpubBookmarks(context: Context, path: Path?, uri: Uri?, bookmarks: List<EpubBookmark>) {
