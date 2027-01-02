@@ -1,18 +1,13 @@
 package me.zhanghai.android.files.viewer.epub
 
-import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Typeface
 import android.net.Uri
+import android.util.LruCache
 import android.util.Xml
-import android.view.GestureDetector
 import android.view.KeyEvent
-import android.view.MotionEvent
-import android.view.ViewConfiguration
 import android.view.WindowManager
-import android.webkit.JavascriptInterface
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -24,6 +19,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -53,19 +50,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.unit.sp
 import java8.nio.file.Path
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.zhanghai.android.files.R
 import me.zhanghai.android.files.app.AppActivity
-import me.zhanghai.android.files.file.MimeType
-import me.zhanghai.android.files.file.guessFromPath
-import me.zhanghai.android.files.theme.LocalAppColors
 import me.zhanghai.android.files.ui.AppTopAppBar
 import me.zhanghai.android.files.ui.queryDisplayName
 import me.zhanghai.android.files.util.extraPath
@@ -74,13 +70,10 @@ import me.zhanghai.android.files.viewer.common.DocumentParseSupport
 import me.zhanghai.android.files.viewer.common.ReadingProgressStore
 import me.zhanghai.android.files.viewer.common.ReadingSystemBarsEffect
 import me.zhanghai.android.files.viewer.common.ViewerInput
-import me.zhanghai.android.files.viewer.common.attachReadingWebViewInteraction
 import org.jsoup.Jsoup
 import org.jsoup.parser.Parser
 import org.xmlpull.v1.XmlPullParser
-import java.io.ByteArrayInputStream
 import java.io.File
-import java.io.FileInputStream
 import java.io.StringReader
 import java.net.URLDecoder
 import java.nio.ByteBuffer
@@ -89,14 +82,12 @@ import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Traditional MD3 e-book reader supporting EPUB / MOBI / AZW3 / AZW with real NCX/NAV TOC,
- * slide/cover horizontal pagination and vertical scroll modes, three-zone tap & volume-key paging,
- * independent themes, typography controls, custom local fonts, header/footer status, bookmarks,
- * and full-book search.
+ * Native Compose Canvas e-book reader modeled after legado-with-MD3's reader architecture:
+ * StaticLayout pagination + 3-page sliding window + SLIDE / COVER / seamless SCROLL modes +
+ * real EPUB NCX/NAV TOC + MD3 controls, bookmarks, full-book search, brightness & custom fonts.
  */
 class EpubViewerActivity : AppActivity() {
 
@@ -133,7 +124,6 @@ class EpubViewerActivity : AppActivity() {
 }
 
 private const val CUSTOM_FONT_FILE_NAME = "epub_custom_font.ttf"
-private const val CUSTOM_FONT_VIRTUAL_PATH = "__custom_font__.ttf"
 
 internal data class EpubChapter(
     val title: String,
@@ -144,7 +134,8 @@ internal interface OpenedBook : AutoCloseable {
     val bookTitle: String
     val chapters: List<EpubChapter>
     fun readChapterHtml(index: Int): String
-    fun interceptResource(reqUrl: Uri): WebResourceResponse?
+    fun resolveImagePath(chapterIndex: Int, rawSrc: String): String?
+    fun readImageBytes(resolvedPath: String): ByteArray?
 }
 
 internal class EpubDrmProtectedException : Exception()
@@ -164,19 +155,18 @@ internal class OpenedEpub(
         }.orEmpty()
     }
 
-    override fun interceptResource(reqUrl: Uri): WebResourceResponse? {
-        if (reqUrl.host != "epub.vfiles") return null
-        val entryName = reqUrl.path?.removePrefix("/") ?: return null
-        val zipEntry = zip.getEntry(entryName)
-            ?: return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
-        val bytes = runCatching {
-            synchronized(zip) {
-                zip.getInputStream(zipEntry).use { it.readBytes() }
-            }
-        }.getOrNull() ?: return null
-        val mime = MimeType.guessFromPath(entryName).value
-        return WebResourceResponse(mime, "UTF-8", ByteArrayInputStream(bytes))
+    override fun resolveImagePath(chapterIndex: Int, rawSrc: String): String? {
+        val chapterPath = chapters.getOrNull(chapterIndex)?.entryPath ?: return null
+        val baseDir = chapterPath.substringBeforeLast('/', "")
+        return EpubParser.resolveChapterEntryPath(zip, baseDir, rawSrc)
     }
+
+    override fun readImageBytes(resolvedPath: String): ByteArray? = runCatching {
+        synchronized(zip) {
+            val entry = zip.getEntry(resolvedPath) ?: return@runCatching null
+            zip.getInputStream(entry).use { it.readBytes() }
+        }
+    }.getOrNull()
 
     override fun close() {
         runCatching { zip.close() }
@@ -196,11 +186,18 @@ private class MobiOpenedBookAdapter(
     override fun readChapterHtml(index: Int): String =
         mobi.chapters.getOrNull(index)?.html.orEmpty()
 
-    override fun interceptResource(reqUrl: Uri): WebResourceResponse? {
-        if (reqUrl.host != "ebook.local") return null
-        val seg = reqUrl.path?.removePrefix("/img/")?.toIntOrNull() ?: return null
-        val (mime, bytes) = mobi.images[seg] ?: return null
-        return WebResourceResponse(mime, null, ByteArrayInputStream(bytes))
+    override fun resolveImagePath(chapterIndex: Int, rawSrc: String): String? {
+        val idx = when {
+            rawSrc.startsWith("https://ebook.local/img/") ->
+                rawSrc.removePrefix("https://ebook.local/img/").toIntOrNull()
+            else -> rawSrc.toIntOrNull()
+        } ?: return null
+        return if (mobi.images.containsKey(idx)) "mobi_img_$idx" else null
+    }
+
+    override fun readImageBytes(resolvedPath: String): ByteArray? {
+        val idx = resolvedPath.removePrefix("mobi_img_").toIntOrNull() ?: return null
+        return mobi.images[idx]?.second
     }
 
     override fun close() {
@@ -214,7 +211,6 @@ private sealed interface EpubLoadState {
     data class Ready(val epub: OpenedBook) : EpubLoadState
 }
 
-@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 private fun EpubViewerScreen(
     path: Path?,
@@ -223,11 +219,11 @@ private fun EpubViewerScreen(
 ) {
     val context = LocalContext.current
     val activity = LocalActivity.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val systemIsDark = LocalAppColors.current.isDark
-    val systemBgHex = "#%06X".format(0xFFFFFF and MaterialTheme.colorScheme.surface.toArgb())
-    val systemFgHex = "#%06X".format(0xFFFFFF and MaterialTheme.colorScheme.onSurface.toArgb())
-    val systemAccentHex = "#%06X".format(0xFFFFFF and MaterialTheme.colorScheme.primary.toArgb())
+
+    val systemBgColor = MaterialTheme.colorScheme.surface
+    val systemFgColor = MaterialTheme.colorScheme.onSurface
 
     var config by remember { mutableStateOf(EpubReaderPrefs.load(context)) }
     val updateConfig: (EpubReaderConfig) -> Unit = { updated ->
@@ -235,11 +231,12 @@ private fun EpubViewerScreen(
         EpubReaderPrefs.save(context, updated)
     }
 
-    val bgHex = config.themePreset.bgHex ?: systemBgHex
-    val fgHex = config.themePreset.fgHex ?: systemFgHex
-    val accentHex = config.themePreset.accentHex ?: systemAccentHex
-    val readerBgColor = remember(bgHex) { Color(android.graphics.Color.parseColor(bgHex)) }
-    val readerFgColor = remember(fgHex) { Color(android.graphics.Color.parseColor(fgHex)) }
+    val readerBgColor = remember(config.themePreset, systemBgColor) {
+        config.themePreset.bgHex?.let { Color(android.graphics.Color.parseColor(it)) } ?: systemBgColor
+    }
+    val readerFgColor = remember(config.themePreset, systemFgColor) {
+        config.themePreset.fgHex?.let { Color(android.graphics.Color.parseColor(it)) } ?: systemFgColor
+    }
 
     val fileName by produceState(
         path?.fileName?.toString() ?: uri?.lastPathSegment.orEmpty(),
@@ -259,12 +256,11 @@ private fun EpubViewerScreen(
     var chapterIndex by rememberSaveable(path, uri) {
         mutableIntStateOf(initialProgress?.chapterIndex ?: 0)
     }
+    var pageIndex by rememberSaveable(path, uri) { mutableIntStateOf(0) }
     var chapterFraction by rememberSaveable(path, uri) {
         mutableFloatStateOf(initialProgress?.scrollFraction ?: 0f)
     }
-    var currentPageInChapter by remember { mutableIntStateOf(0) }
-    var totalPagesInChapter by remember { mutableIntStateOf(1) }
-    var pendingTargetFraction by remember { mutableStateOf<Float?>(initialProgress?.scrollFraction) }
+    var pendingRestoreFraction by remember { mutableStateOf<Float?>(initialProgress?.scrollFraction) }
     var pendingStartAtLastPage by remember { mutableStateOf(false) }
 
     var isBarsVisible by rememberSaveable { mutableStateOf(false) }
@@ -280,10 +276,17 @@ private fun EpubViewerScreen(
     var searchHits by remember { mutableStateOf<List<EpubSearchHit>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
 
-    var activeWebView by remember { mutableStateOf<WebView?>(null) }
-    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    val externalTurns = remember { MutableSharedFlow<ReaderTurnDirection>(extraBufferCapacity = 4) }
 
     val customFontFile = remember(context) { File(context.cacheDir, CUSTOM_FONT_FILE_NAME) }
+    val customTypeface = remember(config.customFontName) {
+        if (config.customFontName != null && customFontFile.exists()) {
+            runCatching { Typeface.createFromFile(customFontFile) }.getOrNull()
+        } else {
+            null
+        }
+    }
+
     val fontPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { fontUri ->
@@ -344,122 +347,17 @@ private fun EpubViewerScreen(
         }
     }
 
-    val ready = loadState as? EpubLoadState.Ready
-    val epub = ready?.epub
-    val safeIndex = if (epub != null && epub.chapters.isNotEmpty()) {
-        chapterIndex.coerceIn(epub.chapters.indices)
-    } else {
-        0
-    }
-    val currentChapter = epub?.chapters?.getOrNull(safeIndex)
-
-    val jumpToChapter: (Int, Float?, Boolean) -> Unit = { targetIdx, targetFrac, startAtLast ->
-        if (epub != null && epub.chapters.isNotEmpty()) {
-            val clamped = targetIdx.coerceIn(epub.chapters.indices)
-            if (clamped == safeIndex) {
-                // Same-chapter jump: WebView won't reload because renderSignature is unchanged,
-                // so scroll/paginate directly in place without wiping totalPagesInChapter.
-                val resolvedFrac = targetFrac?.coerceIn(0f, 1f) ?: if (startAtLast) 1f else 0f
-                pendingStartAtLastPage = false
-                pendingTargetFraction = null
-                chapterFraction = resolvedFrac
-                val wv = activeWebView
-                if (wv != null) {
-                    if (config.pageMode == EpubPageMode.SCROLL) {
-                        val contentHeightPx = (wv.contentHeight * wv.resources.displayMetrics.density).toInt()
-                        val maxScroll = (contentHeightPx - wv.height).coerceAtLeast(0)
-                        wv.scrollTo(0, (maxScroll * resolvedFrac).roundToInt())
-                    } else {
-                        val safeTotal = totalPagesInChapter.coerceAtLeast(1)
-                        val targetPage = ((safeTotal - 1) * resolvedFrac).roundToInt().coerceIn(0, safeTotal - 1)
-                        currentPageInChapter = targetPage
-                        wv.evaluateJavascript("window.__vfilesGoPage($targetPage);", null)
-                    }
-                }
-            } else {
-                pendingStartAtLastPage = startAtLast
-                pendingTargetFraction = targetFrac
-                chapterFraction = targetFrac ?: if (startAtLast) 1f else 0f
-                currentPageInChapter = 0
-                totalPagesInChapter = 1
-                chapterIndex = clamped
-            }
-        }
-    }
-
-    val turnPage: (Int) -> Unit = { delta ->
-        val wv = activeWebView
-        if (epub != null && epub.chapters.isNotEmpty() && wv != null) {
-            if (config.pageMode == EpubPageMode.SCROLL) {
-                val step = (wv.height * 0.85f).roundToInt().coerceAtLeast(100)
-                if (delta > 0) {
-                    if (!wv.canScrollVertically(1) && safeIndex < epub.chapters.lastIndex) {
-                        jumpToChapter(safeIndex + 1, 0f, false)
-                    } else {
-                        wv.scrollBy(0, step)
-                    }
-                } else {
-                    if (!wv.canScrollVertically(-1) && safeIndex > 0) {
-                        jumpToChapter(safeIndex - 1, 1f, false)
-                    } else {
-                        wv.scrollBy(0, -step)
-                    }
-                }
-            } else {
-                val target = currentPageInChapter + delta
-                when {
-                    target in 0 until totalPagesInChapter -> {
-                        currentPageInChapter = target
-                        chapterFraction = if (totalPagesInChapter <= 1) 0f else {
-                            target.toFloat() / (totalPagesInChapter - 1).toFloat()
-                        }
-                        wv.evaluateJavascript("window.__vfilesGoPage($target);", null)
-                    }
-                    target >= totalPagesInChapter && safeIndex < epub.chapters.lastIndex -> {
-                        jumpToChapter(safeIndex + 1, 0f, false)
-                    }
-                    target < 0 && safeIndex > 0 -> {
-                        jumpToChapter(safeIndex - 1, null, true)
-                    }
-                }
-            }
-        }
-    }
-
-    val latestTurnPage by rememberUpdatedState(turnPage)
     val latestVolumeEnabled by rememberUpdatedState(
         config.volumeKeyPaging && !isTocShown && !isBookmarksShown && !isSearchShown
     )
     DisposableEffect(Unit) {
         registerVolumeHandler { delta ->
             if (!latestVolumeEnabled) return@registerVolumeHandler false
-            latestTurnPage(delta)
+            val dir = if (delta > 0) ReaderTurnDirection.NEXT else ReaderTurnDirection.PREVIOUS
+            externalTurns.tryEmit(dir)
             true
         }
         onDispose { registerVolumeHandler(null) }
-    }
-
-    // Persist reading progress only when the book actually loaded with valid chapters.
-    val isBookReady = (loadState as? EpubLoadState.Ready)?.epub?.chapters?.isNotEmpty() == true
-    val latestIsReady by rememberUpdatedState(isBookReady)
-    val latestChapter by rememberUpdatedState(safeIndex)
-    val latestFraction by rememberUpdatedState(chapterFraction)
-    val latestFontSize by rememberUpdatedState(config.fontSizePercent)
-    LaunchedEffect(isBookReady, safeIndex, currentPageInChapter, config.fontSizePercent) {
-        if (isBookReady) {
-            ReadingProgressStore.saveEpubProgress(
-                context, path, uri, safeIndex, chapterFraction, config.fontSizePercent
-            )
-        }
-    }
-    DisposableEffect(path, uri) {
-        onDispose {
-            if (latestIsReady) {
-                ReadingProgressStore.saveEpubProgress(
-                    context, path, uri, latestChapter, latestFraction, latestFontSize
-                )
-            }
-        }
     }
 
     // Open book
@@ -487,6 +385,37 @@ private fun EpubViewerScreen(
     DisposableEffect(loadState) {
         val readyState = loadState as? EpubLoadState.Ready
         onDispose { readyState?.epub?.close() }
+    }
+
+    val epub = (loadState as? EpubLoadState.Ready)?.epub
+    val safeChapterIndex = if (epub != null && epub.chapters.isNotEmpty()) {
+        chapterIndex.coerceIn(epub.chapters.indices)
+    } else {
+        0
+    }
+    val currentChapter = epub?.chapters?.getOrNull(safeChapterIndex)
+
+    // Persist reading progress ONLY when book actually loaded with valid chapters.
+    val isBookReady = epub != null && epub.chapters.isNotEmpty()
+    val latestIsReady by rememberUpdatedState(isBookReady)
+    val latestChapter by rememberUpdatedState(safeChapterIndex)
+    val latestFraction by rememberUpdatedState(chapterFraction)
+    val latestFontSp by rememberUpdatedState(config.fontSizeSp)
+    LaunchedEffect(isBookReady, safeChapterIndex, pageIndex, config.fontSizeSp) {
+        if (isBookReady) {
+            ReadingProgressStore.saveEpubProgress(
+                context, path, uri, safeChapterIndex, chapterFraction, config.fontSizeSp
+            )
+        }
+    }
+    DisposableEffect(path, uri) {
+        onDispose {
+            if (latestIsReady) {
+                ReadingProgressStore.saveEpubProgress(
+                    context, path, uri, latestChapter, latestFraction, latestFontSp
+                )
+            }
+        }
     }
 
     // Full-book debounced search
@@ -521,18 +450,91 @@ private fun EpubViewerScreen(
         isSearching = false
     }
 
+    // Bitmap LRU cache for embedded illustrations
+    val bitmapCache = remember(epub) {
+        object : LruCache<String, Bitmap>(16 * 1024) {
+            override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+        }
+    }
+    val loadBitmap: (String) -> Bitmap? = remember(epub, bitmapCache) {
+        { resolvedPath ->
+            bitmapCache.get(resolvedPath) ?: epub?.readImageBytes(resolvedPath)?.let { bytes ->
+                runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+                    ?.also { bitmapCache.put(resolvedPath, it) }
+            }
+        }
+    }
+
+    // Paints matched between StaticLayout pagination and Canvas drawing
+    val textSizePx = with(density) { config.fontSizeSp.sp.toPx() }
+    val fgArgb = readerFgColor.toArgb()
+    val bodyPaint = remember(textSizePx, fgArgb, config.fontWeight, customTypeface) {
+        EpubNativePaginator.buildTextPaint(textSizePx, fgArgb, config.fontWeight, customTypeface, isTitle = false)
+    }
+    val titlePaint = remember(textSizePx, fgArgb, config.fontWeight, customTypeface) {
+        EpubNativePaginator.buildTextPaint(textSizePx, fgArgb, config.fontWeight, customTypeface, isTitle = true)
+    }
+
+    val horizontalMarginPx = with(density) { config.horizontalMarginDp.dp.toPx() }
+    val paragraphSpacingPx = with(density) { config.paragraphSpacingDp.dp.toPx() }
+    val verticalPaddingPx = with(density) { 12.dp.toPx() }
+    val chapterEndPaddingPx = with(density) { 28.dp.toPx() }
+
+    val layoutKey = remember(
+        epub,
+        config.fontSizeSp,
+        config.lineHeight,
+        config.paragraphSpacingDp,
+        config.horizontalMarginDp,
+        config.fontWeight,
+        config.customFontName
+    ) {
+        "${epub.hashCode()}|${config.fontSizeSp}|${config.lineHeight}|${config.paragraphSpacingDp}|" +
+            "${config.horizontalMarginDp}|${config.fontWeight}|${config.customFontName}"
+    }
+
+    // Cache of paginated chapters for the current viewport & typography key.
+    val paginatedChapters = remember(layoutKey) { mutableStateMapOf<Int, List<ReaderPage>>() }
+    var lastViewportSize by remember { mutableStateOf(0 to 0) }
+
+    val jumpToChapter: (Int, Float?, Boolean) -> Unit = { targetIdx, targetFrac, startAtLast ->
+        if (epub != null && epub.chapters.isNotEmpty()) {
+            val clamped = targetIdx.coerceIn(epub.chapters.indices)
+            val resolvedFrac = targetFrac?.coerceIn(0f, 1f) ?: if (startAtLast) 1f else 0f
+            val cached = paginatedChapters[clamped]
+            chapterIndex = clamped
+            chapterFraction = resolvedFrac
+            if (cached != null && cached.isNotEmpty()) {
+                pendingRestoreFraction = null
+                pendingStartAtLastPage = false
+                pageIndex = if (startAtLast) {
+                    cached.lastIndex
+                } else {
+                    ((cached.lastIndex) * resolvedFrac).roundToInt().coerceIn(0, cached.lastIndex)
+                }
+            } else {
+                pendingRestoreFraction = targetFrac
+                pendingStartAtLastPage = startAtLast
+                pageIndex = 0
+            }
+        }
+    }
+
+    val currentPages = paginatedChapters[safeChapterIndex]
+    val safePageIndex = if (currentPages != null && currentPages.isNotEmpty()) {
+        pageIndex.coerceIn(currentPages.indices)
+    } else {
+        0
+    }
+    val totalPagesInChapter = currentPages?.size ?: 1
     val overallPercent = if (epub != null && epub.chapters.isNotEmpty()) {
-        (((safeIndex + chapterFraction.coerceIn(0f, 1f)) / epub.chapters.size.toFloat()) * 100f)
+        (((safeChapterIndex + chapterFraction.coerceIn(0f, 1f)) / epub.chapters.size.toFloat()) * 100f)
             .roundToInt()
             .coerceIn(0, 100)
     } else {
         0
     }
-    val pageLabel = if (config.pageMode == EpubPageMode.SCROLL) {
-        "${(chapterFraction * 100f).roundToInt()}%"
-    } else {
-        "${currentPageInChapter + 1} / ${totalPagesInChapter.coerceAtLeast(1)}"
-    }
+    val pageLabel = "${safePageIndex + 1} / $totalPagesInChapter"
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -552,7 +554,7 @@ private fun EpubViewerScreen(
                     )
                 }
 
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxSize()
@@ -566,6 +568,83 @@ private fun EpubViewerScreen(
                             }
                         )
                 ) {
+                    val vpW = constraints.maxWidth
+                    val vpH = constraints.maxHeight
+
+                    // Invalidate cached pages if viewport dimensions changed (e.g. rotation / header toggle).
+                    if (vpW > 0 && vpH > 0 && (vpW to vpH) != lastViewportSize) {
+                        lastViewportSize = vpW to vpH
+                        paginatedChapters.clear()
+                        pendingRestoreFraction = chapterFraction
+                    }
+
+                    // Background pagination for current chapter + neighbors (prev, next) for zero-lag turns.
+                    LaunchedEffect(epub, safeChapterIndex, layoutKey, vpW, vpH) {
+                        if (epub == null || epub.chapters.isEmpty() || vpW <= 0 || vpH <= 0) return@LaunchedEffect
+                        val targets = listOf(safeChapterIndex, safeChapterIndex + 1, safeChapterIndex - 1)
+                            .filter { it in epub.chapters.indices && !paginatedChapters.containsKey(it) }
+                        for (idx in targets) {
+                            val pages = withContext(Dispatchers.Default) {
+                                val html = epub.readChapterHtml(idx)
+                                val title = epub.chapters[idx].title
+                                val blocks = EpubNativePaginator.extractBlocks(
+                                    rawHtml = html,
+                                    chapterTitle = title,
+                                    resolveImagePath = { raw -> epub.resolveImagePath(idx, raw) },
+                                    measureImageSize = { resolved ->
+                                        epub.readImageBytes(resolved)?.let { bytes ->
+                                            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                                            if (opts.outWidth > 0 && opts.outHeight > 0) {
+                                                opts.outWidth to opts.outHeight
+                                            } else null
+                                        }
+                                    }
+                                )
+                                EpubNativePaginator.paginateChapter(
+                                    chapterIndex = idx,
+                                    chapterTitle = title,
+                                    blocks = blocks,
+                                    viewportWidthPx = vpW,
+                                    viewportHeightPx = vpH,
+                                    paddingHorizontalPx = horizontalMarginPx,
+                                    paddingTopPx = verticalPaddingPx,
+                                    paddingBottomPx = verticalPaddingPx,
+                                    bodyPaint = bodyPaint,
+                                    titlePaint = titlePaint,
+                                    lineHeightMultiplier = config.lineHeight,
+                                    paragraphSpacingPx = paragraphSpacingPx,
+                                    chapterEndPaddingPx = chapterEndPaddingPx
+                                )
+                            }
+                            paginatedChapters[idx] = pages
+                            // Keep cache bounded to nearby chapters.
+                            if (paginatedChapters.size > 8) {
+                                val farthest = paginatedChapters.keys.maxByOrNull { kotlin.math.abs(it - safeChapterIndex) }
+                                if (farthest != null && farthest != safeChapterIndex) {
+                                    paginatedChapters.remove(farthest)
+                                }
+                            }
+                            if (idx == safeChapterIndex && pages.isNotEmpty()) {
+                                when {
+                                    pendingStartAtLastPage -> {
+                                        pendingStartAtLastPage = false
+                                        pendingRestoreFraction = null
+                                        pageIndex = pages.lastIndex
+                                        chapterFraction = 1f
+                                    }
+                                    pendingRestoreFraction != null -> {
+                                        val f = pendingRestoreFraction!!.coerceIn(0f, 1f)
+                                        pendingRestoreFraction = null
+                                        val targetP = ((pages.lastIndex) * f).roundToInt().coerceIn(0, pages.lastIndex)
+                                        pageIndex = targetP
+                                        chapterFraction = if (pages.size <= 1) 0f else targetP.toFloat() / pages.lastIndex.toFloat()
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     when (val state = loadState) {
                         EpubLoadState.Loading -> CircularProgressIndicator(
                             modifier = Modifier.align(Alignment.Center)
@@ -579,336 +658,84 @@ private fun EpubViewerScreen(
                         )
                         is EpubLoadState.Ready -> {
                             val book = state.epub
+                            val curList = paginatedChapters[safeChapterIndex]
                             if (book.chapters.isEmpty()) {
                                 Text(
                                     text = stringResource(R.string.empty),
                                     modifier = Modifier.align(Alignment.Center),
                                     color = readerFgColor
                                 )
+                            } else if (curList.isNullOrEmpty()) {
+                                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                             } else {
-                                val chapter = book.chapters[safeIndex]
-                                val hasCustomFont = config.customFontName != null && customFontFile.exists()
-                                val renderSignature = remember(
-                                    chapter.entryPath,
-                                    bgHex,
-                                    fgHex,
-                                    accentHex,
-                                    config.pageMode,
-                                    config.fontSizePercent,
-                                    config.lineHeight,
-                                    config.paragraphSpacingEm,
-                                    config.horizontalMarginDp,
-                                    config.fontWeight,
-                                    config.customFontName,
-                                    systemIsDark
-                                ) {
-                                    "${chapter.entryPath}|$bgHex|$fgHex|$accentHex|${config.pageMode}|" +
-                                        "${config.fontSizePercent}|${config.lineHeight}|${config.paragraphSpacingEm}|" +
-                                        "${config.horizontalMarginDp}|${config.fontWeight}|${config.customFontName}|$systemIsDark"
-                                }
-
-                                // Preserve in-chapter reading fraction when typography/mode changes on the same chapter.
-                                var lastChapterPath by remember { mutableStateOf(chapter.entryPath) }
-                                LaunchedEffect(renderSignature) {
-                                    if (lastChapterPath == chapter.entryPath && pendingTargetFraction == null && !pendingStartAtLastPage) {
-                                        pendingTargetFraction = chapterFraction
+                                fun buildWindow(chIdx: Int, pIdx: Int): ReaderPageWindow? {
+                                    val list = paginatedChapters[chIdx] ?: return null
+                                    if (list.isEmpty()) return null
+                                    val sp = pIdx.coerceIn(list.indices)
+                                    val cur = list[sp]
+                                    val prev = if (sp > 0) {
+                                        list[sp - 1]
+                                    } else {
+                                        paginatedChapters[chIdx - 1]?.lastOrNull()
                                     }
-                                    lastChapterPath = chapter.entryPath
-                                }
-
-                                var chapterHtml by remember(renderSignature) { mutableStateOf<String?>(null) }
-                                LaunchedEffect(renderSignature) {
-                                    chapterHtml = withContext(Dispatchers.IO) {
-                                        val raw = book.readChapterHtml(safeIndex)
-                                        buildReaderChapterHtml(
-                                            rawHtml = raw,
-                                            bgHex = bgHex,
-                                            fgHex = fgHex,
-                                            accentHex = accentHex,
-                                            config = config,
-                                            hasCustomFont = hasCustomFont
-                                        )
+                                    val next = if (sp + 1 < list.size) {
+                                        list[sp + 1]
+                                    } else {
+                                        paginatedChapters[chIdx + 1]?.firstOrNull()
                                     }
+                                    val nextPlus = when {
+                                        sp + 2 < list.size -> list[sp + 2]
+                                        sp + 1 < list.size -> paginatedChapters[chIdx + 1]?.firstOrNull()
+                                        else -> paginatedChapters[chIdx + 1]?.getOrNull(1)
+                                    }
+                                    return ReaderPageWindow(previous = prev, current = cur, next = next, nextPlus = nextPlus)
                                 }
 
-                                val htmlToLoad = chapterHtml
-                                if (htmlToLoad == null) {
-                                    CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                                } else {
-                                    val baseUrl = "https://epub.vfiles/${chapter.entryPath}"
-                                    val latestPageMode by rememberUpdatedState(config.pageMode)
-                                    val latestToggleBars by rememberUpdatedState({
-                                        if (activePanel != EpubBottomPanel.NONE) {
-                                            activePanel = EpubBottomPanel.NONE
-                                        } else {
-                                            isBarsVisible = !isBarsVisible
-                                        }
-                                    })
-
-                                    AndroidView(
-                                        factory = { ctx ->
-                                            val touchSlop = ViewConfiguration.get(ctx).scaledTouchSlop
-                                            val chapterOverscrollThreshold = (ctx.resources.displayMetrics.density * 68f)
-                                            WebView(ctx).apply {
-                                                activeWebView = this
-                                                setBackgroundColor(android.graphics.Color.parseColor(bgHex))
-                                                isHorizontalScrollBarEnabled = false
-                                                settings.apply {
-                                                    allowFileAccess = false
-                                                    allowContentAccess = false
-                                                    blockNetworkLoads = true
-                                                    javaScriptEnabled = true
-                                                    builtInZoomControls = false
-                                                    setSupportZoom(false)
-                                                    displayZoomControls = false
-                                                    textZoom = 100
+                                val window = buildWindow(safeChapterIndex, safePageIndex)
+                                if (window != null) {
+                                    EpubReaderCanvasSurface(
+                                        window = window,
+                                        pageMode = config.pageMode,
+                                        backgroundColor = readerBgColor,
+                                        bodyPaint = bodyPaint,
+                                        titlePaint = titlePaint,
+                                        loadBitmap = loadBitmap,
+                                        onStepPrevious = {
+                                            val prevPage = window.previous
+                                            if (prevPage != null) {
+                                                chapterIndex = prevPage.id.chapterIndex
+                                                pageIndex = prevPage.id.pageIndex
+                                                chapterFraction = if (prevPage.totalPagesInChapter <= 1) 0f else {
+                                                    prevPage.id.pageIndex.toFloat() / (prevPage.totalPagesInChapter - 1).toFloat()
                                                 }
-
-                                                addJavascriptInterface(
-                                                    object {
-                                                        @JavascriptInterface
-                                                        fun onPaginationReady(total: Int, current: Int) {
-                                                            post {
-                                                                val safeTotal = total.coerceAtLeast(1)
-                                                                totalPagesInChapter = safeTotal
-                                                                val target = when {
-                                                                    pendingStartAtLastPage -> {
-                                                                        pendingStartAtLastPage = false
-                                                                        pendingTargetFraction = null
-                                                                        safeTotal - 1
-                                                                    }
-                                                                    pendingTargetFraction != null -> {
-                                                                        val f = pendingTargetFraction!!.coerceIn(0f, 1f)
-                                                                        pendingTargetFraction = null
-                                                                        ((safeTotal - 1) * f).roundToInt().coerceIn(0, safeTotal - 1)
-                                                                    }
-                                                                    else -> current.coerceIn(0, safeTotal - 1)
-                                                                }
-                                                                currentPageInChapter = target
-                                                                chapterFraction = if (safeTotal <= 1) 0f else {
-                                                                    target.toFloat() / (safeTotal - 1).toFloat()
-                                                                }
-                                                                evaluateJavascript("window.__vfilesGoPage($target);", null)
-                                                            }
-                                                        }
-                                                    },
-                                                    "ReaderBridge"
-                                                )
-
-                                                // Touch handler supporting both paginated mode (3-zone tap + slide/cover drag)
-                                                // and scroll mode (tap center to toggle menu + pull at top/bottom to switch chapter).
-                                                val tapDetector = GestureDetector(
-                                                    ctx,
-                                                    object : GestureDetector.SimpleOnGestureListener() {
-                                                        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                                                            val hitType = hitTestResult.type
-                                                            val isInteractive = hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
-                                                                hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
-                                                            if (isInteractive) return false
-                                                            val w = width.coerceAtLeast(1).toFloat()
-                                                            val ratio = e.x / w
-                                                            if (latestPageMode == EpubPageMode.SCROLL) {
-                                                                latestToggleBars()
-                                                            } else {
-                                                                when {
-                                                                    ratio < 0.30f -> latestTurnPage(-1)
-                                                                    ratio > 0.70f -> latestTurnPage(1)
-                                                                    else -> latestToggleBars()
-                                                                }
-                                                            }
-                                                            return false
-                                                        }
-                                                    }
-                                                )
-
-                                                var downX = 0f
-                                                var downY = 0f
-                                                var isDraggingHorizontal = false
-                                                var scrollEdgePullY = 0f
-                                                var scrollStartedAtBottom = false
-                                                var scrollStartedAtTop = false
-
-                                                setOnTouchListener { view, event ->
-                                                    tapDetector.onTouchEvent(event)
-                                                    if (latestPageMode == EpubPageMode.SCROLL) {
-                                                        when (event.actionMasked) {
-                                                            MotionEvent.ACTION_DOWN -> {
-                                                                downY = event.y
-                                                                scrollEdgePullY = 0f
-                                                                scrollStartedAtBottom = !view.canScrollVertically(1)
-                                                                scrollStartedAtTop = !view.canScrollVertically(-1)
-                                                            }
-                                                            MotionEvent.ACTION_MOVE -> {
-                                                                val dy = event.y - downY
-                                                                if (scrollStartedAtBottom && !view.canScrollVertically(1) && dy < 0f) {
-                                                                    scrollEdgePullY = dy
-                                                                } else if (scrollStartedAtTop && !view.canScrollVertically(-1) && dy > 0f) {
-                                                                    scrollEdgePullY = dy
-                                                                } else {
-                                                                    scrollEdgePullY = 0f
-                                                                }
-                                                            }
-                                                            MotionEvent.ACTION_UP -> {
-                                                                val pull = scrollEdgePullY
-                                                                scrollEdgePullY = 0f
-                                                                if (pull < -chapterOverscrollThreshold) {
-                                                                    latestTurnPage(1)
-                                                                } else if (pull > chapterOverscrollThreshold) {
-                                                                    latestTurnPage(-1)
-                                                                }
-                                                            }
-                                                            MotionEvent.ACTION_CANCEL -> {
-                                                                scrollEdgePullY = 0f
-                                                            }
-                                                        }
-                                                        return@setOnTouchListener false
-                                                    }
-                                                    when (event.actionMasked) {
-                                                        MotionEvent.ACTION_DOWN -> {
-                                                            downX = event.x
-                                                            downY = event.y
-                                                            isDraggingHorizontal = false
-                                                            dragOffsetPx = 0f
-                                                            view.translationX = 0f
-                                                        }
-                                                        MotionEvent.ACTION_MOVE -> {
-                                                            val dx = event.x - downX
-                                                            val dy = event.y - downY
-                                                            if (!isDraggingHorizontal && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.15f) {
-                                                                isDraggingHorizontal = true
-                                                            }
-                                                            if (isDraggingHorizontal) {
-                                                                val clamped = dx.coerceIn(-view.width * 0.75f, view.width * 0.75f)
-                                                                dragOffsetPx = clamped
-                                                                view.translationX = clamped
-                                                                return@setOnTouchListener true
-                                                            }
-                                                        }
-                                                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                                                            if (isDraggingHorizontal) {
-                                                                val dx = dragOffsetPx
-                                                                val threshold = view.width * 0.14f
-                                                                dragOffsetPx = 0f
-                                                                view.translationX = 0f
-                                                                isDraggingHorizontal = false
-                                                                if (dx < -threshold) {
-                                                                    latestTurnPage(1)
-                                                                } else if (dx > threshold) {
-                                                                    latestTurnPage(-1)
-                                                                }
-                                                                return@setOnTouchListener true
-                                                            }
-                                                            dragOffsetPx = 0f
-                                                            view.translationX = 0f
-                                                        }
-                                                    }
-                                                    // Prevent WebView from performing native horizontal scroll while paginated.
-                                                    event.actionMasked == MotionEvent.ACTION_MOVE
+                                                buildWindow(prevPage.id.chapterIndex, prevPage.id.pageIndex)
+                                            } else if (safeChapterIndex > 0) {
+                                                jumpToChapter(safeChapterIndex - 1, null, true)
+                                                null
+                                            } else null
+                                        },
+                                        onStepNext = {
+                                            val nextPage = window.next
+                                            if (nextPage != null) {
+                                                chapterIndex = nextPage.id.chapterIndex
+                                                pageIndex = nextPage.id.pageIndex
+                                                chapterFraction = if (nextPage.totalPagesInChapter <= 1) 0f else {
+                                                    nextPage.id.pageIndex.toFloat() / (nextPage.totalPagesInChapter - 1).toFloat()
                                                 }
-
-                                                setOnScrollChangeListener { _, _, scrollY, _, _ ->
-                                                    if (latestPageMode == EpubPageMode.SCROLL) {
-                                                        val contentHeightPx = (contentHeight * resources.displayMetrics.density).toInt()
-                                                        val maxScroll = (contentHeightPx - height).coerceAtLeast(0)
-                                                        chapterFraction = if (maxScroll > 0) {
-                                                            (scrollY.toFloat() / maxScroll.toFloat()).coerceIn(0f, 1f)
-                                                        } else {
-                                                            0f
-                                                        }
-                                                    }
-                                                }
-
-                                                webViewClient = object : WebViewClient() {
-                                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                                        super.onPageFinished(view, url)
-                                                        val targetView = view ?: return
-                                                        if (latestPageMode == EpubPageMode.SCROLL) {
-                                                            val targetFrac = pendingTargetFraction
-                                                            val startAtEnd = pendingStartAtLastPage
-                                                            if (targetFrac != null || startAtEnd) {
-                                                                pendingTargetFraction = null
-                                                                pendingStartAtLastPage = false
-                                                                val frac = if (startAtEnd) 1f else (targetFrac ?: 0f)
-                                                                targetView.postDelayed({
-                                                                    val contentHeightPx = (
-                                                                        targetView.contentHeight *
-                                                                            targetView.resources.displayMetrics.density
-                                                                        ).toInt()
-                                                                    val maxScroll = (contentHeightPx - targetView.height).coerceAtLeast(0)
-                                                                    if (maxScroll > 0) {
-                                                                        targetView.scrollTo(0, (maxScroll * frac).toInt())
-                                                                    }
-                                                                }, 100L)
-                                                            }
-                                                        } else {
-                                                            targetView.postDelayed({
-                                                                targetView.evaluateJavascript("window.__vfilesRepaginate && window.__vfilesRepaginate();", null)
-                                                            }, 80L)
-                                                        }
-                                                    }
-
-                                                    override fun shouldInterceptRequest(
-                                                        view: WebView?,
-                                                        request: WebResourceRequest?
-                                                    ): WebResourceResponse? {
-                                                        val reqUrl = request?.url ?: return null
-                                                        if (reqUrl.host == "epub.vfiles" &&
-                                                            reqUrl.path?.removePrefix("/") == CUSTOM_FONT_VIRTUAL_PATH &&
-                                                            customFontFile.exists()
-                                                        ) {
-                                                            return runCatching {
-                                                                WebResourceResponse(
-                                                                    "font/ttf",
-                                                                    null,
-                                                                    FileInputStream(customFontFile)
-                                                                )
-                                                            }.getOrNull()
-                                                        }
-                                                        return book.interceptResource(reqUrl) ?: WebResourceResponse(
-                                                            "text/plain",
-                                                            "UTF-8",
-                                                            ByteArrayInputStream(ByteArray(0))
-                                                        )
-                                                    }
-
-                                                    override fun shouldOverrideUrlLoading(
-                                                        view: WebView?,
-                                                        request: WebResourceRequest?
-                                                    ): Boolean {
-                                                        val reqUrl = request?.url ?: return true
-                                                        if (reqUrl.host == "epub.vfiles") {
-                                                            val targetPath = reqUrl.path?.removePrefix("/")
-                                                            val idx = book.chapters.indexOfFirst { it.entryPath == targetPath }
-                                                            if (idx >= 0) {
-                                                                jumpToChapter(idx, 0f, false)
-                                                            }
-                                                        }
-                                                        return true
-                                                    }
-                                                }
+                                                buildWindow(nextPage.id.chapterIndex, nextPage.id.pageIndex)
+                                            } else if (safeChapterIndex < book.chapters.lastIndex) {
+                                                jumpToChapter(safeChapterIndex + 1, 0f, false)
+                                                null
+                                            } else null
+                                        },
+                                        onToggleMenu = {
+                                            if (activePanel != EpubBottomPanel.NONE) {
+                                                activePanel = EpubBottomPanel.NONE
+                                            } else {
+                                                isBarsVisible = !isBarsVisible
                                             }
                                         },
-                                        update = { webView ->
-                                            activeWebView = webView
-                                            webView.setBackgroundColor(android.graphics.Color.parseColor(bgHex))
-                                            webView.settings.textZoom = 100
-                                            if (webView.tag != renderSignature) {
-                                                webView.tag = renderSignature
-                                                webView.loadDataWithBaseURL(
-                                                    baseUrl,
-                                                    htmlToLoad,
-                                                    "text/html",
-                                                    "UTF-8",
-                                                    null
-                                                )
-                                            }
-                                        },
-                                        onRelease = { webView ->
-                                            if (activeWebView === webView) activeWebView = null
-                                            webView.stopLoading()
-                                            webView.loadUrl("about:blank")
-                                            webView.destroy()
-                                        },
+                                        externalTurns = externalTurns,
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -956,7 +783,7 @@ private fun EpubViewerScreen(
                     exit = fadeOut() + slideOutVertically { it }
                 ) {
                     EpubReaderBottomControls(
-                        chapterIndex = safeIndex,
+                        chapterIndex = safeChapterIndex,
                         chapterCount = epub.chapters.size,
                         chapterTitle = currentChapter?.title.orEmpty(),
                         activePanel = activePanel,
@@ -983,7 +810,7 @@ private fun EpubViewerScreen(
     if (isTocShown && epub != null) {
         EpubTocDialog(
             chapters = epub.chapters.map { it.title },
-            currentIndex = safeIndex,
+            currentIndex = safeChapterIndex,
             onSelect = { idx ->
                 jumpToChapter(idx, 0f, false)
                 isBarsVisible = false
@@ -998,7 +825,7 @@ private fun EpubViewerScreen(
             bookmarks = bookmarks,
             onAddCurrent = {
                 val bm = ReadingProgressStore.EpubBookmark(
-                    chapterIndex = safeIndex,
+                    chapterIndex = safeChapterIndex,
                     chapterTitle = currentChapter?.title.orEmpty(),
                     fraction = chapterFraction,
                     createdAt = System.currentTimeMillis()
@@ -1035,166 +862,6 @@ private fun EpubViewerScreen(
             },
             onDismiss = { isSearchShown = false }
         )
-    }
-}
-
-private fun buildReaderChapterHtml(
-    rawHtml: String,
-    bgHex: String,
-    fgHex: String,
-    accentHex: String,
-    config: EpubReaderConfig,
-    hasCustomFont: Boolean
-): String {
-    val isPaginated = config.pageMode != EpubPageMode.SCROLL
-    val fontFaceCss = if (hasCustomFont) {
-        """
-        @font-face {
-            font-family: 'VFilesCustomFont';
-            src: url('https://epub.vfiles/$CUSTOM_FONT_VIRTUAL_PATH');
-        }
-        """.trimIndent()
-    } else {
-        ""
-    }
-    val fontFamilyRule = if (hasCustomFont) {
-        "font-family: 'VFilesCustomFont', -apple-system, Roboto, serif !important;"
-    } else {
-        "font-family: -apple-system, Roboto, sans-serif;"
-    }
-    val marginPx = config.horizontalMarginDp
-    val paraEm = "%.2f".format(config.paragraphSpacingEm)
-    val lineH = "%.2f".format(config.lineHeight)
-    val fontSizePx = (16f * (config.fontSizePercent / 100f)).coerceIn(11f, 36f)
-    val fontSizeStr = "%.1f".format(fontSizePx)
-
-    val layoutCss = if (isPaginated) {
-        """
-        html {
-            margin: 0 !important;
-            padding: 0 !important;
-            height: 100% !important;
-            overflow-x: auto !important;
-            overflow-y: hidden !important;
-            background: $bgHex !important;
-            scrollbar-width: none !important;
-        }
-        html::-webkit-scrollbar, body::-webkit-scrollbar {
-            display: none !important;
-            width: 0 !important;
-            height: 0 !important;
-        }
-        body {
-            margin: 0 !important;
-            padding: 12px ${marginPx}px 12px ${marginPx}px !important;
-            height: 100vh !important;
-            box-sizing: border-box !important;
-            background: $bgHex !important;
-            color: $fgHex !important;
-            $fontFamilyRule
-            font-size: ${fontSizeStr}px !important;
-            font-weight: ${config.fontWeight} !important;
-            line-height: $lineH !important;
-            column-width: calc(100vw - ${marginPx * 2}px) !important;
-            column-gap: ${marginPx * 2}px !important;
-            column-fill: auto !important;
-            word-wrap: break-word !important;
-            overflow-wrap: break-word !important;
-        }
-        """.trimIndent()
-    } else {
-        """
-        html, body {
-            background: $bgHex !important;
-            color: $fgHex !important;
-            $fontFamilyRule
-            font-size: ${fontSizeStr}px !important;
-            font-weight: ${config.fontWeight} !important;
-            line-height: $lineH !important;
-            padding: 16px ${marginPx}px 56px ${marginPx}px !important;
-            margin: 0 !important;
-            word-wrap: break-word;
-        }
-        """.trimIndent()
-    }
-
-    val commonCss = """
-        <style>
-        $fontFaceCss
-        $layoutCss
-        body, body * {
-            color: $fgHex !important;
-            background-color: transparent !important;
-            border-color: ${fgHex}44 !important;
-        }
-        p, div, span, li, blockquote, dd, dt, td, th {
-            font-size: inherit !important;
-            line-height: $lineH !important;
-        }
-        p { margin-top: ${paraEm}em !important; margin-bottom: ${paraEm}em !important; }
-        a, a * { color: $accentHex !important; }
-        img, svg { max-width: 100% !important; max-height: 80vh !important; height: auto !important; break-inside: avoid; }
-        h1, h2, h3 { break-after: avoid; }
-        </style>
-    """.trimIndent()
-
-    val paginationScript = if (isPaginated) {
-        """
-        <script>
-        (function() {
-            var currentPage = 0;
-            var totalPages = 1;
-            var stride = window.innerWidth || 1;
-            window.__vfilesRepaginate = function() {
-                var w = Math.max(1, window.innerWidth);
-                var h = Math.max(1, window.innerHeight);
-                var margin = $marginPx;
-                stride = w;
-                document.body.style.height = h + 'px';
-                document.body.style.columnWidth = Math.max(100, w - margin * 2) + 'px';
-                document.body.style.columnGap = (margin * 2) + 'px';
-                var scrollW = Math.max(w, document.documentElement.scrollWidth, document.body.scrollWidth);
-                totalPages = Math.max(1, Math.ceil((scrollW - 2) / stride));
-                if (currentPage >= totalPages) currentPage = totalPages - 1;
-                document.documentElement.scrollLeft = currentPage * stride;
-                window.scrollTo(currentPage * stride, 0);
-                if (window.ReaderBridge && window.ReaderBridge.onPaginationReady) {
-                    window.ReaderBridge.onPaginationReady(totalPages, currentPage);
-                }
-            };
-            window.__vfilesGoPage = function(p) {
-                currentPage = Math.max(0, Math.min(totalPages - 1, p));
-                document.documentElement.scrollLeft = currentPage * stride;
-                window.scrollTo(currentPage * stride, 0);
-            };
-            window.addEventListener('load', function() { setTimeout(window.__vfilesRepaginate, 30); });
-            window.addEventListener('resize', function() { setTimeout(window.__vfilesRepaginate, 30); });
-        })();
-        </script>
-        """.trimIndent()
-    } else {
-        ""
-    }
-
-    val viewportMeta = if (rawHtml.contains("name=\"viewport\"", ignoreCase = true) ||
-        rawHtml.contains("name='viewport'", ignoreCase = true)
-    ) {
-        ""
-    } else {
-        """<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>"""
-    }
-    val headEnd = rawHtml.indexOf("</head>", ignoreCase = true)
-    val withStyle = if (headEnd >= 0) {
-        rawHtml.substring(0, headEnd) + viewportMeta + commonCss + rawHtml.substring(headEnd)
-    } else {
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"/>$viewportMeta$commonCss</head><body>$rawHtml</body></html>"
-    }
-    if (paginationScript.isEmpty()) return withStyle
-    val bodyEnd = withStyle.lastIndexOf("</body>", ignoreCase = true)
-    return if (bodyEnd >= 0) {
-        withStyle.substring(0, bodyEnd) + paginationScript + withStyle.substring(bodyEnd)
-    } else {
-        withStyle + paginationScript
     }
 }
 
@@ -1261,7 +928,6 @@ internal object EpubParser {
                 }
             }
 
-            // Parse real TOC titles from EPUB3 nav.xhtml and/or EPUB2 toc.ncx.
             val tocTitles = LinkedHashMap<String, String>()
             ncxHref?.let { href ->
                 resolveChapterEntryPath(zip, opfDir, href)?.let { ncxPath ->
@@ -1632,7 +1298,7 @@ internal object EpubParser {
         return result
     }
 
-    private fun resolveChapterEntryPath(zip: ZipFile, baseDir: String, href: String): String? {
+    internal fun resolveChapterEntryPath(zip: ZipFile, baseDir: String, href: String): String? {
         val cleanHref = href.substringBefore('#')
         val candidates = linkedSetOf<String>()
         candidates += resolveZipPath(baseDir, cleanHref)

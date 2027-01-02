@@ -206,7 +206,6 @@ internal fun EpubReaderBottomControls(
                     HorizontalDivider()
                 }
                 EpubBottomPanel.NONE -> {
-                    // Chapter progress slider row
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -320,7 +319,6 @@ private fun AppearanceSubPanel(
     onUpdateConfig: (EpubReaderConfig) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        // Brightness control
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -346,7 +344,6 @@ private fun AppearanceSubPanel(
             )
         }
 
-        // Theme swatches
         val themes = listOf(
             EpubThemePreset.SYSTEM to R.string.epub_reader_theme_system,
             EpubThemePreset.PAPER_WHITE to R.string.epub_reader_theme_white,
@@ -427,7 +424,6 @@ private fun TypographySubPanel(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Page turning mode
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -453,15 +449,13 @@ private fun TypographySubPanel(
             }
         }
 
-        // Font size
         SliderRow(
-            label = "${stringResource(R.string.epub_reader_font_size)} (${config.fontSizePercent}%)",
-            value = config.fontSizePercent.toFloat(),
-            range = 70f..220f,
-            onValueChange = { onUpdateConfig(config.copy(fontSizePercent = it.roundToInt())) }
+            label = "${stringResource(R.string.epub_reader_font_size)} (${config.fontSizeSp}sp)",
+            value = config.fontSizeSp.toFloat(),
+            range = 12f..34f,
+            onValueChange = { onUpdateConfig(config.copy(fontSizeSp = it.roundToInt())) }
         )
 
-        // Line spacing
         SliderRow(
             label = "${stringResource(R.string.epub_reader_line_height)} (${"%.2f".format(config.lineHeight)})",
             value = config.lineHeight,
@@ -469,15 +463,13 @@ private fun TypographySubPanel(
             onValueChange = { onUpdateConfig(config.copy(lineHeight = (it * 20f).roundToInt() / 20f)) }
         )
 
-        // Paragraph spacing
         SliderRow(
-            label = "${stringResource(R.string.epub_reader_para_spacing)} (${"%.1f".format(config.paragraphSpacingEm)}em)",
-            value = config.paragraphSpacingEm,
-            range = 0.2f..1.4f,
-            onValueChange = { onUpdateConfig(config.copy(paragraphSpacingEm = (it * 10f).roundToInt() / 10f)) }
+            label = "${stringResource(R.string.epub_reader_para_spacing)} (${config.paragraphSpacingDp}dp)",
+            value = config.paragraphSpacingDp.toFloat(),
+            range = 2f..32f,
+            onValueChange = { onUpdateConfig(config.copy(paragraphSpacingDp = it.roundToInt())) }
         )
 
-        // Margins
         SliderRow(
             label = "${stringResource(R.string.epub_reader_margin)} (${config.horizontalMarginDp}dp)",
             value = config.horizontalMarginDp.toFloat(),
@@ -485,7 +477,6 @@ private fun TypographySubPanel(
             onValueChange = { onUpdateConfig(config.copy(horizontalMarginDp = it.roundToInt())) }
         )
 
-        // Font weight
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -506,7 +497,6 @@ private fun TypographySubPanel(
             }
         }
 
-        // Custom font import
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,

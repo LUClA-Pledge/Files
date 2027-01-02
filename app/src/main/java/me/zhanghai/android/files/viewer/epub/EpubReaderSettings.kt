@@ -27,9 +27,9 @@ enum class EpubThemePreset(
 data class EpubReaderConfig(
     val pageMode: EpubPageMode = EpubPageMode.SLIDE,
     val themePreset: EpubThemePreset = EpubThemePreset.SYSTEM,
-    val fontSizePercent: Int = 110,
-    val lineHeight: Float = 1.75f,
-    val paragraphSpacingEm: Float = 0.6f,
+    val fontSizeSp: Int = 18,
+    val lineHeight: Float = 1.65f,
+    val paragraphSpacingDp: Int = 12,
     val horizontalMarginDp: Int = 20,
     val fontWeight: Int = 400,
     val showHeaderFooter: Boolean = true,
@@ -43,9 +43,9 @@ object EpubReaderPrefs {
     private const val PREF_NAME = "epub_reader_prefs"
     private const val KEY_PAGE_MODE = "page_mode"
     private const val KEY_THEME = "theme_preset"
-    private const val KEY_FONT_SIZE = "font_size_percent"
+    private const val KEY_FONT_SIZE_SP = "font_size_sp"
     private const val KEY_LINE_HEIGHT = "line_height"
-    private const val KEY_PARA_SPACING = "para_spacing"
+    private const val KEY_PARA_SPACING_DP = "para_spacing_dp"
     private const val KEY_MARGIN_DP = "margin_dp"
     private const val KEY_FONT_WEIGHT = "font_weight"
     private const val KEY_HEADER_FOOTER = "show_header_footer"
@@ -68,9 +68,9 @@ object EpubReaderPrefs {
         return EpubReaderConfig(
             pageMode = pageMode,
             themePreset = themePreset,
-            fontSizePercent = p.getInt(KEY_FONT_SIZE, 110).coerceIn(70, 220),
-            lineHeight = p.getFloat(KEY_LINE_HEIGHT, 1.75f).coerceIn(1.25f, 2.5f),
-            paragraphSpacingEm = p.getFloat(KEY_PARA_SPACING, 0.6f).coerceIn(0.2f, 1.5f),
+            fontSizeSp = p.getInt(KEY_FONT_SIZE_SP, 18).coerceIn(12, 34),
+            lineHeight = p.getFloat(KEY_LINE_HEIGHT, 1.65f).coerceIn(1.25f, 2.4f),
+            paragraphSpacingDp = p.getInt(KEY_PARA_SPACING_DP, 12).coerceIn(2, 32),
             horizontalMarginDp = p.getInt(KEY_MARGIN_DP, 20).coerceIn(8, 40),
             fontWeight = p.getInt(KEY_FONT_WEIGHT, 400).coerceIn(300, 700),
             showHeaderFooter = p.getBoolean(KEY_HEADER_FOOTER, true),
@@ -85,9 +85,9 @@ object EpubReaderPrefs {
         prefs(context).edit {
             putString(KEY_PAGE_MODE, config.pageMode.name)
             putString(KEY_THEME, config.themePreset.name)
-            putInt(KEY_FONT_SIZE, config.fontSizePercent)
+            putInt(KEY_FONT_SIZE_SP, config.fontSizeSp)
             putFloat(KEY_LINE_HEIGHT, config.lineHeight)
-            putFloat(KEY_PARA_SPACING, config.paragraphSpacingEm)
+            putInt(KEY_PARA_SPACING_DP, config.paragraphSpacingDp)
             putInt(KEY_MARGIN_DP, config.horizontalMarginDp)
             putInt(KEY_FONT_WEIGHT, config.fontWeight)
             putBoolean(KEY_HEADER_FOOTER, config.showHeaderFooter)
