@@ -14,7 +14,7 @@ import me.zhanghai.android.files.file.isAudio
 import me.zhanghai.android.files.file.isComicArchive
 import me.zhanghai.android.files.file.isCsvOrTsv
 import me.zhanghai.android.files.file.isDocx
-import me.zhanghai.android.files.file.isEpub
+import me.zhanghai.android.files.file.isEbook
 import me.zhanghai.android.files.file.isImage
 import me.zhanghai.android.files.file.isMarkdown
 import me.zhanghai.android.files.file.isPdf
@@ -158,7 +158,7 @@ fun semanticTypeRank(mimeType: MimeType, extension: String): Int {
         mimeType.isImage -> 1
         mimeType.isVideo -> 2
         mimeType.isAudio -> 3
-        mimeType.isPdf || mimeType.isDocx || mimeType.isXlsx || mimeType.isEpub ||
+        mimeType.isPdf || mimeType.isDocx || mimeType.isXlsx || mimeType.isEbook ||
             mimeType.isMarkdown || mimeType.isCsvOrTsv ||
             ext in setOf("doc", "xls", "ppt", "pptx", "rtf", "odt", "ods", "odp") -> 4
         mimeType.isApk || ext in setOf("apk", "apks", "xapk", "apkm") -> 5

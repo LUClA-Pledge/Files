@@ -14,6 +14,7 @@ import me.zhanghai.android.files.util.asPathName
 fun MimeType.Companion.guessFromPath(path: String): MimeType {
     val fileName = path.asPathName().fileName ?: return DIRECTORY
     val fileNameLower = fileName.lowercase()
+    if (fileNameLower.endsWith(".fb2.zip")) return guessFromExtension("fbz")
     if (fileNameLower in knownTextFileNames) {
         return TEXT_PLAIN
     }
@@ -62,6 +63,8 @@ private val extensionToMimeTypeOverrideMap = mapOf(
     "s" to "text/x-asm",
     "cs" to "text/x-csharp",
     "azw" to "application/vnd.amazon.ebook",
+    "fb2" to "application/x-fictionbook+xml",
+    "fbz" to "application/x-fictionbook+zip",
     "ibooks" to "application/x-ibooks+zip",
     "msg" to "application/vnd.ms-outlook",
     "mkd" to "text/markdown",

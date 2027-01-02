@@ -28,7 +28,9 @@ object ReadingProgressStore {
     data class EpubProgress(
         val chapterIndex: Int,
         val scrollFraction: Float,
-        val textZoomPercent: Int
+        val textZoomPercent: Int,
+        // Legacy records measured the scrollable range, not the full chapter height.
+        val anchorFraction: Float? = null
     )
 
     data class ComicProgress(
@@ -85,7 +87,9 @@ object ReadingProgressStore {
         return EpubProgress(
             chapterIndex = json.optInt("chapter", 0).coerceAtLeast(0),
             scrollFraction = json.optDouble("scroll", 0.0).toFloat().coerceIn(0f, 1f),
-            textZoomPercent = json.optInt("zoom", 105).coerceIn(60, 220)
+            textZoomPercent = json.optInt("zoom", 105).coerceIn(60, 220),
+            anchorFraction = json.optDouble("anchor", Double.NaN).toFloat()
+                .takeIf { it in 0f..1f }
         )
     }
 
@@ -95,7 +99,8 @@ object ReadingProgressStore {
         uri: Uri?,
         chapterIndex: Int,
         scrollFraction: Float,
-        textZoomPercent: Int
+        textZoomPercent: Int,
+        anchorFraction: Float? = null
     ) {
         val key = documentKey(path, uri) ?: return
         val json = JSONObject()
@@ -103,6 +108,7 @@ object ReadingProgressStore {
             .put("scroll", scrollFraction.coerceIn(0f, 1f).toDouble())
             .put("zoom", textZoomPercent.coerceIn(60, 220))
             .put("updatedAt", System.currentTimeMillis())
+        if (anchorFraction != null) json.put("anchor", anchorFraction.coerceIn(0f, 1f).toDouble())
         writeJson(context, PREFIX_EPUB + key, json)
     }
 

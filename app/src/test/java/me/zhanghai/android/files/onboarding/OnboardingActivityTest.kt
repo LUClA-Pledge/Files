@@ -25,6 +25,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
+import me.zhanghai.android.files.R
 import me.zhanghai.android.files.settings.Settings
 import me.zhanghai.android.files.test.AppProviderRule
 import me.zhanghai.android.files.theme.night.NightMode
@@ -75,7 +76,9 @@ class OnboardingActivityTest {
         // Reaching the last button with the D-pad doesn't scroll the title away.
         repeat(3) { composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionDown) } }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Welcome to VFiles").assertIsDisplayed()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val title = context.getString(R.string.onboarding_welcome_title, context.getString(R.string.app_name))
+        composeTestRule.onNodeWithText(title).assertIsDisplayed()
         captureScreenRoboImage("build/screenshots/onboarding_television.png")
     }
 

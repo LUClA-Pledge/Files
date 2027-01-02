@@ -55,7 +55,7 @@ enum class DocumentSubCategory(
     WORD(R.string.category_doc_word, "doc", "docx", "wps", "odt", "rtf"),
     EXCEL(R.string.category_doc_excel, "xls", "xlsx", "et", "ods", "csv", "tsv"),
     PPT(R.string.category_doc_ppt, "ppt", "pptx", "dps", "odp"),
-    EBOOK(R.string.category_doc_ebook, "epub", "mobi", "azw3"),
+    EBOOK(R.string.category_doc_ebook, "epub", "mobi", "azw3", "azw", "fb2", "fbz", "fb2.zip"),
     TEXT(R.string.category_doc_text, "txt", "md", "markdown"),
     DATA_AND_LOG(R.string.category_doc_data_log, "json", "xml", "yaml", "yml", "log", "ofd", "xmind");
 

@@ -17,7 +17,6 @@ import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PrimaryScrollableTabRow
-import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -107,7 +106,11 @@ private fun FilePropertiesDialogContent(file: FileItem, onDismissRequest: () -> 
                         ) { refreshRequests.tryEmit(Unit) }
                     }
                 }
-                val tabItems: @Composable () -> Unit = {
+                PrimaryScrollableTabRow(
+                    selectedTabIndex = pagerState.currentPage,
+                    containerColor = Color.Transparent,
+                    edgePadding = 8.dp
+                ) {
                     tabs.forEachIndexed { index, tab ->
                         Tab(
                             selected = index == pagerState.currentPage,
@@ -123,20 +126,6 @@ private fun FilePropertiesDialogContent(file: FileItem, onDismissRequest: () -> 
                             }
                         )
                     }
-                }
-                if (tabs.size <= 4) {
-                    PrimaryTabRow(
-                        selectedTabIndex = pagerState.currentPage,
-                        containerColor = Color.Transparent,
-                        tabs = tabItems
-                    )
-                } else {
-                    PrimaryScrollableTabRow(
-                        selectedTabIndex = pagerState.currentPage,
-                        containerColor = Color.Transparent,
-                        edgePadding = 8.dp,
-                        tabs = tabItems
-                    )
                 }
                 HorizontalPager(
                     state = pagerState,

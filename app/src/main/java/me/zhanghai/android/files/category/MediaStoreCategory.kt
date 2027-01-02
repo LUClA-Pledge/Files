@@ -19,6 +19,7 @@ import me.zhanghai.android.files.coil.DocumentAndBundleThumbnailHelper
 import me.zhanghai.android.files.file.MimeType
 import me.zhanghai.android.files.file.asMimeTypeOrNull
 import me.zhanghai.android.files.file.guessFromPath
+import me.zhanghai.android.files.file.isFictionBook
 import me.zhanghai.android.files.file.isApk
 import me.zhanghai.android.files.provider.root.RootStrategy
 import me.zhanghai.android.files.provider.root.isRunningAsRoot
@@ -300,7 +301,9 @@ object MediaStoreCategory {
                 val guessedMimeType = rawMime?.asMimeTypeOrNull()
                     ?.takeIf { m -> m != MimeType.GENERIC && m != MimeType.ANY }
                     ?: MimeType.guessFromPath(rawPath)
-                var mimeType = guessedMimeType
+                // MediaStore may report XML or ZIP for FictionBook documents.
+                var mimeType = MimeType.guessFromPath(displayName).takeIf { it.isFictionBook }
+                    ?: guessedMimeType
                 var isSplitBundle = false
                 if (category == FileCategory.APKS) {
                     val matched = if (guessedMimeType.isApk) {
@@ -383,7 +386,9 @@ object MediaStoreCategory {
         val docExts = if (category == FileCategory.DOCUMENTS) documentSubCategory.extensionSet else emptySet()
         fun match(name: String, rawPath: String, verifyVariant: Boolean): Pair<MimeType, Boolean>? =
             if (category == FileCategory.DOCUMENTS) {
-                if (name.substringAfterLast('.', "").lowercase(Locale.ROOT) in docExts) {
+                if (name.substringAfterLast('.', "").lowercase(Locale.ROOT) in docExts ||
+                    ("fb2.zip" in docExts && name.endsWith(".fb2.zip", ignoreCase = true))
+                ) {
                     MimeType.guessFromPath(rawPath) to false
                 } else null
             } else {

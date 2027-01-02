@@ -6,9 +6,8 @@
 package me.zhanghai.android.files.viewer.text
 
 import android.content.Intent
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasProgressBarRangeInfo
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -51,21 +50,31 @@ class TextEditorActivityTest {
         Settings.NIGHT_MODE.putValue(NightMode.OFF)
     }
 
-    private fun launch(text: String): ActivityScenario<TextEditorActivity> {
+    private fun launch(text: String, edit: Boolean = false): ActivityScenario<TextEditorActivity> {
         TestFileContentProvider.install()
         val file = temporaryFolder.newFile("notes.txt").apply { writeText(text) }
         val uri = TestFileContentProvider.addFile(file, "text/plain")
         val intent = Intent(
             Intent.ACTION_VIEW, uri, ApplicationProvider.getApplicationContext(),
             TextEditorActivity::class.java
-        )
+        ).putExtra(TextEditorActivity.EXTRA_START_IN_EDIT_MODE, edit)
         return ActivityScenario.launch<TextEditorActivity>(intent).also {
-            // Wait for the file to be read.
-            composeTestRule.waitForBackgroundWork {
-                composeTestRule
-                    .onAllNodes(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate))
-                    .fetchSemanticsNodes().isEmpty()
+            // Wait for the first chunk or editable field, not just the absence of a spinner.
+            if (edit) {
+                waitForEditor()
+            } else {
+                val prefix = text.take(32)
+                composeTestRule.waitForBackgroundWork {
+                    composeTestRule.onAllNodesWithText(prefix, substring = true)
+                        .fetchSemanticsNodes().isNotEmpty()
+                }
             }
+        }
+    }
+
+    private fun waitForEditor() {
+        composeTestRule.waitForBackgroundWork {
+            composeTestRule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty()
         }
     }
 
@@ -79,7 +88,7 @@ class TextEditorActivityTest {
 
     @Test
     fun editingMarksTheTitleAndBackAsksToDiscard() {
-        val scenario = launch("Text")
+        val scenario = launch("Text", edit = true)
         composeTestRule.onNodeWithText("Text").performTextInput("More ")
         composeTestRule.onNodeWithText("*notes.txt").assertIsDisplayed()
         composeTestRule.onNodeWithContentDescription("Navigate up").performClick()
@@ -93,15 +102,28 @@ class TextEditorActivityTest {
     }
 
     @Test
-    fun reloadDiscardsChangesAfterConfirmation() {
+    fun discardReturnsToOriginalTextInReadMode() {
         launch("Text")
+        composeTestRule.onNodeWithContentDescription("Edit mode").performClick()
+        waitForEditor()
         composeTestRule.onNodeWithText("Text").performTextInput("More ")
         composeTestRule.onNodeWithContentDescription("More options").performClick()
+        composeTestRule.onNodeWithText("Read mode").performClick()
+        composeTestRule.onNodeWithText("Keep editing").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Discard").performClick()
+        composeTestRule.onNode(hasSetTextAction()).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Text").assertIsDisplayed()
+        composeTestRule.onNodeWithText("notes.txt").assertIsDisplayed()
+    }
+
+    @Test
+    fun reloadReadsExternalChanges() {
+        launch("Text")
+        temporaryFolder.root.resolve("notes.txt").writeText("Updated")
+        composeTestRule.onNodeWithContentDescription("More options").performClick()
         composeTestRule.onNodeWithText("Reload").performClick()
-        composeTestRule.onNodeWithText("Reload").performClick()
-        // Reloading reads the file in the background.
         composeTestRule.waitForBackgroundWork {
-            composeTestRule.onAllNodesWithText("Text").fetchSemanticsNodes().isNotEmpty()
+            composeTestRule.onAllNodesWithText("Updated").fetchSemanticsNodes().isNotEmpty()
         }
         composeTestRule.onNodeWithText("notes.txt").assertIsDisplayed()
     }
@@ -116,9 +138,11 @@ class TextEditorActivityTest {
     }
 
     @Test
-    fun showsErrorForTooLargeFile() {
-        launch("a".repeat(1024 * 1024 + 1))
-        composeTestRule.onNodeWithText("This file is too large to be edited").assertIsDisplayed()
-        captureScreenRoboImage("build/screenshots/text_editor_error.png")
+    fun largeFileOpensReadOnly() {
+        launch("a".repeat(IndexedTextDocument.EDIT_MAX_BYTES.toInt() + 1))
+        composeTestRule.onNodeWithText("notes.txt").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Edit mode").assertDoesNotExist()
+        composeTestRule.onNode(hasSetTextAction()).assertDoesNotExist()
+        captureScreenRoboImage("build/screenshots/text_reader_large.png")
     }
 }

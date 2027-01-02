@@ -808,7 +808,7 @@
     <string name="settings_default_apps_spreadsheet">电子表格（CSV / XLSX）</string>
     <string name="settings_default_apps_document">文档（DOCX / ODT / RTF）</string>
     <string name="settings_default_apps_presentation">幻灯片（PPTX / ODP）</string>
-    <string name="settings_default_apps_ebook">电子书（EPUB）</string>
+    <string name="settings_default_apps_ebook">电子书（EPUB、Kindle、FB2）</string>
     <string name="settings_default_apps_comic">漫画（CBZ / CBR）</string>
     <string name="settings_default_apps_database">SQLite 数据库</string>
     <string name="settings_default_apps_font">字体</string>
@@ -835,7 +835,9 @@
     <string name="web_viewer_enter_fullscreen">全屏沉浸</string>
     <string name="table_viewer_title">表格查看器</string>
     <string name="docx_viewer_title">文档查看器</string>
-    <string name="epub_viewer_title">EPUB 阅读器</string>
+    <string name="epub_viewer_title">电子书阅读器</string>
+    <string name="ebook_end">已到书末</string>
+    <string name="ebook_chapter_failed">本章加载失败</string>
     <string name="epub_viewer_chapters">章节目录</string>
     <string name="epub_viewer_drm_encrypted">该 EPUB 文件受 DRM 加密保护，无法直接阅读（请使用无 DRM 版本）</string>
     <string name="comic_viewer_title">漫画阅读器</string>

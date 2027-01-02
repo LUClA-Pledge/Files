@@ -18,7 +18,11 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
@@ -27,6 +31,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.pressKey
@@ -279,7 +284,12 @@ class EditServerScreensTest {
         composeTestRule.onNodeWithText("Add").performClick()
         composeTestRule.waitForIdle()
         // Back to the storages, without the list of the servers on the LAN in between.
-        composeTestRule.onNodeWithText("user@nas").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Sidebar").assertIsDisplayed()
+        // Only the editable list has drag handles; the drawer preview also scrolls.
+        val entries = hasScrollToNodeAction() and hasAnyDescendant(hasContentDescription("Move"))
+        val server = hasText("user@nas") and hasAnyAncestor(entries)
+        composeTestRule.onNode(entries).performScrollToNode(server)
+        composeTestRule.onNode(server).assertIsDisplayed()
         composeTestRule.onNodeWithText("Add manually").assertDoesNotExist()
         assertEquals(Lifecycle.State.RESUMED, scenario.state)
         assertEquals("nas", (Settings.STORAGES.value.single() as SmbServer).authority.host)

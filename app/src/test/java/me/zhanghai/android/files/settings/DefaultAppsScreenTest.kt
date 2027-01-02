@@ -108,7 +108,8 @@ class DefaultAppsScreenTest {
         composeTestRule.onNodeWithText("Images").performClick()
         composeTestRule.onNode(hasText("Ask every time") and isSelectable()).performClick()
         assertEquals(null, FileOpenDefaultApps.getPackage(FileOpenAppCategory.IMAGE))
-        composeTestRule.onAllNodesWithText("Ask every time").assertCountEquals(5)
+        composeTestRule.onAllNodesWithText("Ask every time")
+            .assertCountEquals(FileOpenAppCategory.entries.size)
     }
 
     @Test
@@ -132,7 +133,8 @@ class DefaultAppsScreenTest {
 
     @Test
     fun asksEveryTimeByDefault() {
-        composeTestRule.onAllNodesWithText("Ask every time").assertCountEquals(5)
+        composeTestRule.onAllNodesWithText("Ask every time")
+            .assertCountEquals(FileOpenAppCategory.entries.size)
     }
 
     companion object {

@@ -71,7 +71,7 @@ class EditStorageDialogsTest {
         val scenario = launch(EditDeviceStorageDestination(primaryStorageVolume))
         val nameNode = composeTestRule.onNode(hasSetTextAction() and hasText("Internal storage"))
         nameNode.assertIsFocused()
-        composeTestRule.onNodeWithText("/storage/emulated/0").assertIsDisplayed()
+        composeTestRule.onNodeWithText(primaryStorageVolume.linuxPath).assertIsDisplayed()
         captureScreenRoboImage("build/screenshots/storage_edit_device_storage_light.png")
         Settings.NIGHT_MODE.putValue(NightMode.ON)
         composeTestRule.waitForIdle()

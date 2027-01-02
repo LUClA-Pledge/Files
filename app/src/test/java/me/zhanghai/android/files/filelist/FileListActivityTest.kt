@@ -31,6 +31,7 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -45,6 +46,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
@@ -114,6 +116,7 @@ class FileListActivityTest {
         Settings.ONBOARDING_COMPLETED.putValue(true)
         Settings.NIGHT_MODE.putValue(NightMode.OFF)
         Settings.FILE_OPEN_DEFAULT_APPS.putValue(emptyList())
+        Settings.PREFER_BUILT_IN_VIEWERS.putValue(true)
         Settings.FILE_LIST_VIEW_TYPE.putValue(FileViewType.LIST)
         Settings.FILE_LIST_SHOW_HIDDEN_FILES.putValue(false)
         Settings.EDGE_TO_EDGE.putValue(false)
@@ -185,16 +188,20 @@ class FileListActivityTest {
     }
 
     @Test
-    fun hidesAppBarWhenScrollingDownEdgeToEdge() {
+    fun keepsAppBarPinnedWhenScrollingEdgeToEdge() {
         Settings.EDGE_TO_EDGE.putValue(true)
         addManyFiles()
         launch()
-        composeTestRule.onNodeWithText("notes.txt").performTouchInput { swipeUp() }
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithContentDescription("Search").assertIsNotDisplayed()
-        composeTestRule.onAllNodesWithText("zfile", substring = true).onFirst()
-            .performTouchInput { swipeDown(endY = centerY + 200f) }
-        composeTestRule.waitForIdle()
+        // The extra files are visible both at the top and further down the list.
+        val list = composeTestRule.onNode(
+            hasScrollToNodeAction() and hasAnyDescendant(hasText("zfile", substring = true))
+        )
+        composeTestRule.onNodeWithText("Empty").assertIsDisplayed()
+        list.performScrollToIndex(25)
+        composeTestRule.onNodeWithText("Empty").assertIsNotDisplayed()
+        composeTestRule.onNodeWithContentDescription("Search").assertIsDisplayed()
+        list.performScrollToIndex(0)
+        composeTestRule.onNodeWithText("Empty").assertIsDisplayed()
         composeTestRule.onNodeWithContentDescription("Search").assertIsDisplayed()
     }
 
@@ -320,6 +327,7 @@ class FileListActivityTest {
 
     @Test
     fun asksWhichAppOpensImage() {
+        Settings.PREFER_BUILT_IN_VIEWERS.putValue(false)
         val scenario = launch()
         composeTestRule.onNodeWithText("photo.jpg").performClick()
         scenario.onActivity {
@@ -330,7 +338,20 @@ class FileListActivityTest {
     }
 
     @Test
+    fun opensImageWithPreferredBuiltInViewerWithoutExplicitDefault() {
+        val scenario = launch()
+        composeTestRule.onNodeWithText("photo.jpg").performClick()
+        scenario.onActivity {
+            assertEquals(
+                ImageViewerActivity::class.java.name,
+                shadowOf(it).nextStartedActivity.component?.className
+            )
+        }
+    }
+
+    @Test
     fun opensImageWithImageViewerWhenItsAppIsTheDefault() {
+        Settings.PREFER_BUILT_IN_VIEWERS.putValue(false)
         val scenario = launch()
         scenario.onActivity {
             FileOpenDefaultApps.setPackage(FileOpenAppCategory.IMAGE, it.packageName)
@@ -364,7 +385,7 @@ class FileListActivityTest {
 
     @Test
     fun foldsSortIntoOverflowMenuFirstForTitle() {
-        val name = "Pictures to documents"
+        val name = "Scanned pictures"
         TestDocumentsProvider.addDirectory("Empty/$name")
         launch()
         composeTestRule.onNodeWithText("Empty").performClick()
@@ -711,7 +732,7 @@ class FileListActivityTest {
         settings.performKeyInput { pressKey(Key.DirectionCenter) }
         composeTestRule.waitForIdle()
         // Opened above the files, in the same activity.
-        composeTestRule.onNodeWithText("Interface").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Appearance").assertIsDisplayed()
         composeTestRule.onNodeWithText("notes.txt").assertDoesNotExist()
         scenario.onActivity {
             assertFalse(it.isFinishing)
@@ -765,7 +786,7 @@ class FileListActivityTest {
             .apply { extraPath = rootPath }
         val scenario = launch(intent)
         composeTestRule.onNodeWithText("Select a file").assertIsDisplayed()
-        composeTestRule.onNodeWithContentDescription("Open navigation drawer").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Cancel").assertIsDisplayed()
         captureScreenRoboImage("build/screenshots/file_list_pick.png")
         composeTestRule.onNodeWithText("notes.txt").performClick()
         assertEquals(Activity.RESULT_OK, scenario.result.resultCode)

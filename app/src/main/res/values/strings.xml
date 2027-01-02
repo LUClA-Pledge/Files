@@ -975,7 +975,7 @@
     <string name="settings_default_apps_spreadsheet">Spreadsheets (CSV / XLSX)</string>
     <string name="settings_default_apps_document">Documents (DOCX / ODT / RTF)</string>
     <string name="settings_default_apps_presentation">Presentations (PPTX / ODP)</string>
-    <string name="settings_default_apps_ebook">E-books (EPUB)</string>
+    <string name="settings_default_apps_ebook">E-books (EPUB, Kindle, FB2)</string>
     <string name="settings_default_apps_comic">Comics (CBZ / CBR)</string>
     <string name="settings_default_apps_database">SQLite Databases</string>
     <string name="settings_default_apps_font">Fonts</string>
@@ -1002,7 +1002,9 @@
     <string name="web_viewer_enter_fullscreen">Fullscreen mode</string>
     <string name="table_viewer_title">Spreadsheet Viewer</string>
     <string name="docx_viewer_title">Document Viewer</string>
-    <string name="epub_viewer_title">EPUB Reader</string>
+    <string name="epub_viewer_title">E-book reader</string>
+    <string name="ebook_end">End of book</string>
+    <string name="ebook_chapter_failed">Could not load chapter</string>
     <string name="epub_viewer_chapters">Chapters</string>
     <string name="epub_viewer_drm_encrypted">This EPUB is DRM-encrypted and cannot be opened. Please use a DRM-free copy.</string>
     <string name="comic_viewer_title">Comic Reader</string>

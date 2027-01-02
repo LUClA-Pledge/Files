@@ -19,7 +19,7 @@ import me.zhanghai.android.files.storage.StorageVolumeList
 val Path.name: String
     get() = fileName?.toString() ?: if (isArchivePath) archiveFile.fileName.toString() else "/"
 
-fun Path.toUserFriendlyString(): String = if (isLinuxPath) toFile().path else toUri().toString()
+fun Path.toUserFriendlyString(): String = if (isLinuxPath) toString() else toUri().toString()
 
 fun Path.toRelativePathString(): String =
     if (isLinuxPath) {

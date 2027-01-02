@@ -127,6 +127,13 @@ val MimeType.isMobiOrAzw3: Boolean
         value == "application/vnd.amazon.mobi8-ebook" ||
         value == "application/vnd.amazon.ebook"
 
+val MimeType.isFictionBook: Boolean
+    get() = value == "application/x-fictionbook+xml" || value == "application/x-fb2+xml" ||
+        value == "application/x-fictionbook+zip" || value == "application/x-zip-compressed-fb2"
+
+val MimeType.isEbook: Boolean
+    get() = isEpub || isMobiOrAzw3 || isFictionBook
+
 val MimeType.isOfd: Boolean
     get() = value == "application/ofd" || value == "application/vnd.ofd"
 

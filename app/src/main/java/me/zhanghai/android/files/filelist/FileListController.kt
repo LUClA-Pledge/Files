@@ -71,7 +71,7 @@ import me.zhanghai.android.files.file.isComicArchive
 import me.zhanghai.android.files.file.isCsvOrTsv
 import me.zhanghai.android.files.file.isDocx
 import me.zhanghai.android.files.file.isEml
-import me.zhanghai.android.files.file.isEpub
+import me.zhanghai.android.files.file.isEbook
 import me.zhanghai.android.files.file.isFont
 import me.zhanghai.android.files.file.isHtml
 import me.zhanghai.android.files.file.isIcalendar
@@ -82,7 +82,6 @@ import me.zhanghai.android.files.file.isLegacyPpt
 import me.zhanghai.android.files.file.isLegacyXls
 import me.zhanghai.android.files.file.isMarkdown
 import me.zhanghai.android.files.file.isMhtml
-import me.zhanghai.android.files.file.isMobiOrAzw3
 import me.zhanghai.android.files.file.isOdp
 import me.zhanghai.android.files.file.isOds
 import me.zhanghai.android.files.file.isOdt
@@ -1279,7 +1278,7 @@ internal fun resolveBuiltInViewerClass(mimeType: MimeType): Class<*>? =
             PresentationViewerActivity::class.java
         mimeType.isTorrent || mimeType.isVcard || mimeType.isIcalendar || mimeType.isCertificate ->
             StructuredInfoViewerActivity::class.java
-        mimeType.isEpub || mimeType.isMobiOrAzw3 -> EpubViewerActivity::class.java
+        mimeType.isEbook -> EpubViewerActivity::class.java
         mimeType.isComicArchive -> ComicViewerActivity::class.java
         mimeType.isSqliteDatabase -> DatabaseViewerActivity::class.java
         mimeType.isFont -> FontViewerActivity::class.java

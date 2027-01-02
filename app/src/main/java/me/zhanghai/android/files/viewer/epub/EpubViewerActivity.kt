@@ -2,10 +2,7 @@ package me.zhanghai.android.files.viewer.epub
 
 import android.net.Uri
 import android.util.Xml
-import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -26,6 +23,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -34,15 +32,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,14 +50,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.LifecycleStartEffect
 import java8.nio.file.Path
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import me.zhanghai.android.files.R
 import me.zhanghai.android.files.app.AppActivity
 import me.zhanghai.android.files.file.MimeType
 import me.zhanghai.android.files.file.guessFromPath
-import me.zhanghai.android.files.theme.LocalAppColors
 import me.zhanghai.android.files.ui.ActionButton
 import me.zhanghai.android.files.ui.AppTopAppBar
 import me.zhanghai.android.files.ui.MenuItem
@@ -72,11 +72,9 @@ import me.zhanghai.android.files.viewer.common.DocumentParseSupport
 import me.zhanghai.android.files.viewer.common.ReadingProgressStore
 import me.zhanghai.android.files.viewer.common.ReadingSystemBarsEffect
 import me.zhanghai.android.files.viewer.common.ViewerInput
-import me.zhanghai.android.files.viewer.common.attachReadingWebViewInteraction
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayInputStream
 import java.io.StringReader
-import java.net.URI
 import java.net.URLDecoder
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
@@ -86,8 +84,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 /**
- * Lightweight zero-dependency EPUB e-book reader supporting spine navigation, chapter picker,
- * embedded stylesheets/images streamed directly from the EPUB archive, and adjustable font size.
+ * Continuous, local-only electronic book reader. Format adapters are registered in BookReaders.
  */
 class EpubViewerActivity : AppActivity() {
     @Composable
@@ -98,20 +95,8 @@ class EpubViewerActivity : AppActivity() {
             LaunchedEffect(Unit) { finish() }
             return
         }
-        EpubViewerScreen(path = path, uri = uri)
+        EpubViewerScreen(path, uri, intent.type)
     }
-}
-
-internal data class EpubChapter(
-    val title: String,
-    val entryPath: String
-)
-
-internal interface OpenedBook : AutoCloseable {
-    val bookTitle: String
-    val chapters: List<EpubChapter>
-    fun readChapterHtml(index: Int): String
-    fun interceptResource(reqUrl: Uri): WebResourceResponse?
 }
 
 private class EpubDrmProtectedException : Exception()
@@ -149,7 +134,7 @@ internal class OpenedEpub(
     }
 }
 
-private class MobiOpenedBookAdapter(
+internal class MobiOpenedBookAdapter(
     private val mobi: OpenedMobiBook
 ) : OpenedBook {
     override val bookTitle: String
@@ -180,22 +165,14 @@ private sealed interface EpubLoadState {
 }
 
 @Composable
-private fun EpubViewerScreen(path: Path?, uri: Uri?) {
+private fun EpubViewerScreen(path: Path?, uri: Uri?, declaredType: String?) {
     val context = LocalContext.current
-    val isDark = LocalAppColors.current.isDark
     val bgHex = "#%06X".format(0xFFFFFF and MaterialTheme.colorScheme.surface.toArgb())
     val fgHex = "#%06X".format(0xFFFFFF and MaterialTheme.colorScheme.onSurface.toArgb())
     val accentHex = "#%06X".format(0xFFFFFF and MaterialTheme.colorScheme.primary.toArgb())
 
-    val fileName by produceState(
-        path?.fileName?.toString() ?: uri?.lastPathSegment.orEmpty(),
-        context,
-        path,
-        uri
-    ) {
-        if (path == null && uri != null) {
-            context.queryDisplayName(uri)?.let { value = it }
-        }
+    var fileName by remember(path, uri) {
+        mutableStateOf(path?.fileName?.toString() ?: uri?.lastPathSegment.orEmpty())
     }
 
     val initialProgress = remember(context, path, uri) {
@@ -208,17 +185,10 @@ private fun EpubViewerScreen(path: Path?, uri: Uri?) {
     var textZoomPercent by rememberSaveable(path, uri) {
         mutableIntStateOf(initialProgress?.textZoomPercent ?: 105)
     }
-    var scrollFraction by rememberSaveable(path, uri) {
-        mutableFloatStateOf(initialProgress?.scrollFraction ?: 0f)
-    }
-    var pendingRestoreChapter by rememberSaveable(path, uri) {
-        mutableIntStateOf(if (initialProgress != null) initialProgress.chapterIndex else -1)
-    }
-    var pendingRestoreScroll by rememberSaveable(path, uri) {
-        mutableFloatStateOf(initialProgress?.scrollFraction ?: 0f)
-    }
+    var progress by remember(path, uri) { mutableStateOf<ReadingProgressStore.EpubProgress?>(null) }
+    var reader by remember(path, uri) { mutableStateOf<ContinuousReaderView?>(null) }
     var isTocShown by remember { mutableStateOf(false) }
-    var isBarsVisible by rememberSaveable { mutableStateOf(true) }
+    var isBarsVisible by rememberSaveable { mutableStateOf(false) }
     var isImmersive by rememberSaveable { mutableStateOf(false) }
 
     val hideSystemBars = isImmersive && !isBarsVisible
@@ -228,55 +198,54 @@ private fun EpubViewerScreen(path: Path?, uri: Uri?) {
         isBarsVisible = true
     }
 
-    LaunchedEffect(chapterIndex) {
-        isBarsVisible = true
-        if (chapterIndex != pendingRestoreChapter) {
-            scrollFraction = 0f
+    fun navigate(index: Int) {
+        isBarsVisible = false
+        reader?.jumpTo(index)
+    }
+
+    fun save(position: ReadingProgressStore.EpubProgress) {
+        ReadingProgressStore.saveEpubProgress(
+            context, path, uri, position.chapterIndex, position.scrollFraction,
+            position.textZoomPercent, position.anchorFraction
+        )
+    }
+    LifecycleStartEffect(path, uri) {
+        onStopOrDispose { progress?.let(::save) }
+    }
+    LaunchedEffect(path, uri) {
+        snapshotFlow { progress }.collectLatest { position ->
+            delay(600)
+            position?.let(::save)
         }
     }
 
-    val latestChapter by rememberUpdatedState(chapterIndex)
-    val latestScrollFraction by rememberUpdatedState(scrollFraction)
-    val latestTextZoom by rememberUpdatedState(textZoomPercent)
-    LaunchedEffect(loadState, chapterIndex, textZoomPercent) {
-        if (loadState is EpubLoadState.Ready) {
-            ReadingProgressStore.saveEpubProgress(
-                context, path, uri, chapterIndex, scrollFraction, textZoomPercent
-            )
-        }
-    }
-    DisposableEffect(path, uri) {
-        onDispose {
-            ReadingProgressStore.saveEpubProgress(
-                context, path, uri, latestChapter, latestScrollFraction, latestTextZoom
-            )
-        }
-    }
-
-    LaunchedEffect(path, uri, fileName) {
-        loadState = EpubLoadState.Loading
-        loadState = try {
-            val lower = fileName.lowercase()
-            val isMobi = lower.endsWith(".mobi") || lower.endsWith(".azw3") || lower.endsWith(".azw")
-            val handle = ViewerInput.materializeToFile(context, path, uri, if (isMobi) "mobi" else "epub")
-            val opened: OpenedBook = withContext(Dispatchers.IO) {
-                if (isMobi) MobiOpenedBookAdapter(MobiAzw3Reader.open(handle)) else EpubParser.open(handle)
+    LaunchedEffect(path, uri, declaredType) {
+        var opened: OpenedBook? = null
+        var input: ViewerInput.LocalFileHandle? = null
+        try {
+            if (path == null && uri != null) {
+                context.queryDisplayName(uri)?.let { fileName = it }
             }
-            EpubLoadState.Ready(opened)
-        } catch (t: Throwable) {
-            t.printStackTrace()
+            val adapter = BookReaders.resolve(fileName, declaredType)
+            withContext(Dispatchers.IO) {
+                val handle = ViewerInput.materializeToFile(context, path, uri, adapter.extensionHint)
+                input = handle
+                opened = adapter.open(handle)
+            }
+            loadState = EpubLoadState.Ready(checkNotNull(opened))
+            awaitCancellation()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Exception) {
             val message = if (t is EpubDrmProtectedException) {
                 context.getString(R.string.epub_viewer_drm_encrypted)
             } else {
                 t.message ?: t.toString()
             }
-            EpubLoadState.Error(message)
+            loadState = EpubLoadState.Error(message)
+        } finally {
+            opened?.close() ?: input?.close()
         }
-    }
-
-    DisposableEffect(loadState) {
-        val ready = loadState as? EpubLoadState.Ready
-        onDispose { ready?.epub?.close() }
     }
 
     val ready = loadState as? EpubLoadState.Ready
@@ -302,7 +271,7 @@ private fun EpubViewerScreen(path: Path?, uri: Uri?) {
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
-                        if (hideSystemBars) {
+                        if (isImmersive) {
                             Modifier
                         } else {
                             Modifier
@@ -330,129 +299,25 @@ private fun EpubViewerScreen(path: Path?, uri: Uri?) {
                                 modifier = Modifier.align(Alignment.Center)
                             )
                         } else {
-                            val chapter = book.chapters[safeIndex]
-                            var chapterHtml by remember(chapter.entryPath, isDark) {
-                                mutableStateOf<String?>(null)
-                            }
-                            LaunchedEffect(chapter.entryPath, isDark) {
-                                chapterHtml = withContext(Dispatchers.IO) {
-                                    val raw = book.readChapterHtml(safeIndex)
-                                    injectThemeStyle(raw, bgHex, fgHex, accentHex)
-                                }
-                            }
-
-                            val htmlToLoad = chapterHtml
-                            if (htmlToLoad == null) {
-                                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                            } else {
-                                val baseUrl = "https://epub.vfiles/${chapter.entryPath}"
+                            key(book, bgHex, fgHex, accentHex) {
                                 AndroidView(
                                     factory = { ctx ->
-                                        WebView(ctx).apply {
-                                            settings.apply {
-                                                allowFileAccess = false
-                                                allowContentAccess = false
-                                                blockNetworkLoads = true
-                                                javaScriptEnabled = false
-                                                builtInZoomControls = false
-                                                setSupportZoom(false)
-                                                displayZoomControls = false
-                                                textZoom = textZoomPercent
-                                            }
-                                            attachReadingWebViewInteraction(
-                                                webView = this,
-                                                onScrollFractionChange = { fraction ->
-                                                    scrollFraction = fraction
-                                                },
-                                                onBarsVisibilityChange = { visible ->
-                                                    isBarsVisible = visible
-                                                },
-                                                onToggleBars = {
-                                                    isBarsVisible = !isBarsVisible
-                                                },
-                                                onTextZoomChange = { newZoom ->
-                                                    textZoomPercent = newZoom
-                                                }
-                                            )
-                                            webViewClient = object : WebViewClient() {
-                                                override fun onPageFinished(
-                                                    view: WebView?,
-                                                    url: String?
-                                                ) {
-                                                    super.onPageFinished(view, url)
-                                                    val targetView = view ?: return
-                                                    if (pendingRestoreChapter == safeIndex &&
-                                                        pendingRestoreScroll > 0f
-                                                    ) {
-                                                        val targetFraction = pendingRestoreScroll
-                                                        pendingRestoreChapter = -1
-                                                        targetView.postDelayed({
-                                                            val contentHeightPx = (
-                                                                targetView.contentHeight *
-                                                                    targetView.resources.displayMetrics.density
-                                                                ).toInt()
-                                                            val maxScroll =
-                                                                (contentHeightPx - targetView.height)
-                                                                    .coerceAtLeast(0)
-                                                            if (maxScroll > 0) {
-                                                                targetView.scrollTo(
-                                                                    0,
-                                                                    (maxScroll * targetFraction).toInt()
-                                                                )
-                                                            }
-                                                        }, 120L)
-                                                    }
-                                                }
-
-                                                override fun shouldInterceptRequest(
-                                                    view: WebView?,
-                                                    request: WebResourceRequest?
-                                                ): WebResourceResponse? {
-                                                    val reqUrl = request?.url ?: return null
-                                                    return book.interceptResource(reqUrl) ?: WebResourceResponse(
-                                                        "text/plain",
-                                                        "UTF-8",
-                                                        ByteArrayInputStream(ByteArray(0))
-                                                    )
-                                                }
-
-                                                override fun shouldOverrideUrlLoading(
-                                                    view: WebView?,
-                                                    request: WebResourceRequest?
-                                                ): Boolean {
-                                                    val reqUrl = request?.url ?: return true
-                                                    if (reqUrl.host == "epub.vfiles") {
-                                                        val targetPath = reqUrl.path?.removePrefix("/")
-                                                        val idx = book.chapters.indexOfFirst {
-                                                            it.entryPath == targetPath
-                                                        }
-                                                        if (idx >= 0) {
-                                                            chapterIndex = idx
-                                                        }
-                                                    }
-                                                    return true
-                                                }
-                                            }
-                                        }
+                                        ContinuousReaderView(
+                                            ctx, book, progress ?: initialProgress, textZoomPercent,
+                                            style = { html -> injectThemeStyle(html, bgHex, fgHex, accentHex) },
+                                            onProgress = {
+                                                progress = it
+                                                chapterIndex = it.chapterIndex
+                                            },
+                                            onToggleBars = { isBarsVisible = !isBarsVisible },
+                                            onReading = { isBarsVisible = false },
+                                            onZoom = { textZoomPercent = it }
+                                        ).also { reader = it }
                                     },
-                                    update = { webView ->
-                                        webView.settings.textZoom = textZoomPercent
-                                        val tagKey = "$baseUrl|$isDark"
-                                        if (webView.tag != tagKey) {
-                                            webView.tag = tagKey
-                                            webView.loadDataWithBaseURL(
-                                                baseUrl,
-                                                htmlToLoad,
-                                                "text/html",
-                                                "UTF-8",
-                                                null
-                                            )
-                                        }
-                                    },
-                                    onRelease = { webView ->
-                                        webView.stopLoading()
-                                        webView.loadUrl("about:blank")
-                                        webView.destroy()
+                                    update = { it.setZoom(textZoomPercent) },
+                                    onRelease = {
+                                        if (reader === it) reader = null
+                                        it.release()
                                     },
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -543,7 +408,7 @@ private fun EpubViewerScreen(path: Path?, uri: Uri?) {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 TextButton(
-                                    onClick = { chapterIndex = (safeIndex - 1).coerceAtLeast(0) },
+                                    onClick = { navigate(safeIndex - 1) },
                                     enabled = safeIndex > 0
                                 ) { Text(stringResource(R.string.viewer_previous_chapter)) }
                                 Text(
@@ -552,9 +417,7 @@ private fun EpubViewerScreen(path: Path?, uri: Uri?) {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 TextButton(
-                                    onClick = {
-                                        chapterIndex = (safeIndex + 1).coerceAtMost(epub.chapters.lastIndex)
-                                    },
+                                    onClick = { navigate(safeIndex + 1) },
                                     enabled = safeIndex < epub.chapters.lastIndex
                                 ) { Text(stringResource(R.string.viewer_next_chapter)) }
                             }
@@ -570,7 +433,7 @@ private fun EpubViewerScreen(path: Path?, uri: Uri?) {
             onDismissRequest = { isTocShown = false },
             title = { Text(stringResource(R.string.epub_viewer_chapters)) },
             text = {
-                LazyColumn {
+                LazyColumn(state = rememberLazyListState(safeIndex)) {
                     itemsIndexed(epub.chapters) { index, ch ->
                         val selected = index == safeIndex
                         Text(
@@ -586,7 +449,7 @@ private fun EpubViewerScreen(path: Path?, uri: Uri?) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    chapterIndex = index
+                                    navigate(index)
                                     isTocShown = false
                                 }
                                 .padding(vertical = 10.dp, horizontal = 4.dp)
@@ -607,7 +470,8 @@ private fun injectThemeStyle(rawHtml: String, bgHex: String, fgHex: String, acce
     val css = """
         <style>
         html, body { background: $bgHex !important; color: $fgHex !important;
-                     line-height: 1.7; padding: 76px 16px 76px 16px; margin: 0; word-wrap: break-word; }
+                     line-height: 1.7; padding: 0; margin: 0; word-wrap: break-word; }
+        body { padding: 12px 20px; }
         a { color: $accentHex !important; }
         img, svg { max-width: 100% !important; height: auto !important; }
         </style>

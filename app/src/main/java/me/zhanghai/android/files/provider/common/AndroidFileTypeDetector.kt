@@ -11,6 +11,7 @@ import java8.nio.file.spi.FileTypeDetector
 import me.zhanghai.android.files.file.MimeType
 import me.zhanghai.android.files.file.forSpecialPosixFileType
 import me.zhanghai.android.files.file.guessFromPath
+import me.zhanghai.android.files.file.isFictionBook
 import java.io.IOException
 
 object AndroidFileTypeDetector : FileTypeDetector() {
@@ -26,6 +27,8 @@ object AndroidFileTypeDetector : FileTypeDetector() {
             return MimeType.DIRECTORY.value
         }
         if (attributes is ContentProviderFileAttributes) {
+            val guessed = MimeType.guessFromPath(path.toString())
+            if (guessed.isFictionBook) return guessed.value
             attributes.mimeType()?.let { return it }
         }
         return MimeType.guessFromPath(path.toString()).value

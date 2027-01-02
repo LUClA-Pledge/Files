@@ -13,7 +13,7 @@ import me.zhanghai.android.files.file.isComicArchive
 import me.zhanghai.android.files.file.isCsvOrTsv
 import me.zhanghai.android.files.file.isDocx
 import me.zhanghai.android.files.file.isEml
-import me.zhanghai.android.files.file.isEpub
+import me.zhanghai.android.files.file.isEbook
 import me.zhanghai.android.files.file.isFont
 import me.zhanghai.android.files.file.isHtml
 import me.zhanghai.android.files.file.isImage
@@ -23,7 +23,6 @@ import me.zhanghai.android.files.file.isLegacyPpt
 import me.zhanghai.android.files.file.isLegacyXls
 import me.zhanghai.android.files.file.isMarkdown
 import me.zhanghai.android.files.file.isMhtml
-import me.zhanghai.android.files.file.isMobiOrAzw3
 import me.zhanghai.android.files.file.isOdp
 import me.zhanghai.android.files.file.isOds
 import me.zhanghai.android.files.file.isOdt
@@ -70,7 +69,7 @@ enum class FileOpenAppCategory(
         "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         { it.isPptx || it.isLegacyPpt || it.isOdp }
     ),
-    EBOOK(R.string.settings_default_apps_ebook, "application/epub+zip", { it.isEpub || it.isMobiOrAzw3 }),
+    EBOOK(R.string.settings_default_apps_ebook, "application/epub+zip", { it.isEbook }),
     COMIC(R.string.settings_default_apps_comic, "application/vnd.comicbook+zip", { it.isComicArchive }),
     DATABASE(R.string.settings_default_apps_database, "application/vnd.sqlite3", { it.isSqliteDatabase }),
     FONT(R.string.settings_default_apps_font, "font/ttf", { it.isFont }),

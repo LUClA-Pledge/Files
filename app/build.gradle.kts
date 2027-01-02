@@ -24,6 +24,8 @@ abstract class MinutesSince2024 : ValueSource<Int, ValueSourceParameters.None> {
         Duration.between(Instant.parse("2024-01-01T00:00:00Z"), Instant.now()).toMinutes().toInt()
 }
 
+val targetAbi = "arm64-v8a"
+
 android {
     namespace = "me.zhanghai.android.files"
     buildToolsVersion = "37.0.0"
@@ -55,7 +57,7 @@ android {
             }
         }
         ndk {
-            abiFilters += "arm64-v8a"
+            abiFilters += targetAbi
         }
     }
     buildFeatures {
@@ -172,13 +174,12 @@ baselineProfile {
     mergeIntoMain = true
 }
 
-// Always name the assembled APK "Files-v<versionName>.apk" so the file name carries the current
-// version.
+// Keep the target ABI in the file name even though we no longer build splits.
 androidComponents {
     onVariants { variant ->
         variant.outputs.forEach { output ->
             (output as? VariantOutputImpl)?.outputFileName
-                ?.set("Files-v${android.defaultConfig.versionName}.apk")
+                ?.set("Files-v${android.defaultConfig.versionName}-$targetAbi.apk")
         }
     }
 }

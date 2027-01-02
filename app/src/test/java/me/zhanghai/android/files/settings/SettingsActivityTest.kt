@@ -67,6 +67,18 @@ class SettingsActivityTest {
         Settings.THEME_COLOR.putValue(ThemeColor.COLOR_PRIMARY)
     }
 
+    private fun openCategory(title: String) {
+        composeTestRule.onNodeWithText(title).performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+    }
+
+    private fun openCategoryWithDpad(title: String) {
+        val category = composeTestRule.onNodeWithText(title).performScrollTo()
+        category.requestFocus()
+        category.performKeyInput { pressKey(Key.DirectionCenter) }
+        composeTestRule.waitForIdle()
+    }
+
     private fun installFilePicker() {
         shadowOf(packageManager).installPackage(
             PackageInfo().apply {
@@ -83,6 +95,7 @@ class SettingsActivityTest {
     @Test
     fun warnsThatShizukuIsMissingForFilePicker() {
         installFilePicker()
+        openCategory("Advanced & system")
         composeTestRule.onNodeWithText(
             "Shizuku isn't running, start it to change this option"
         ).performScrollTo().assertIsDisplayed()
@@ -91,6 +104,7 @@ class SettingsActivityTest {
     @Test
     fun copiesCommandOfFilePickerWithoutShizuku() {
         installFilePicker()
+        openCategory("Advanced & system")
         composeTestRule.onNodeWithText("Files as the default file picker")
             .performScrollTo().performClick()
         composeTestRule.onNodeWithText("Copy").performClick()
@@ -104,6 +118,7 @@ class SettingsActivityTest {
     fun offersDefaultIconOnceItStopsFollowingTheme() {
         runBlocking { LauncherIcon.apply(ThemeColor.MATERIAL_RED) }
         Settings.THEME_COLOR.putValue(ThemeColor.MATERIAL_RED)
+        openCategory("Appearance")
         val option = composeTestRule.onNodeWithText("Also apply to the app icon")
         option.performScrollTo().performClick()
         composeTestRule.waitForIdle()
@@ -120,7 +135,7 @@ class SettingsActivityTest {
         InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
         composeTestRule.activityRule.scenario.recreate()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Language").assertIsFocused()
+        composeTestRule.onNodeWithText("Appearance").assertIsFocused()
     }
 
     @Test
@@ -129,19 +144,20 @@ class SettingsActivityTest {
         composeTestRule.activityRule.scenario.onActivity { it.leaveTouchMode() }
         composeTestRule.onNodeWithContentDescription("Navigate up").requestFocus()
         composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionDown) }
-        composeTestRule.onNodeWithText("Language").assertIsFocused()
+        composeTestRule.onNodeWithText("Appearance").assertIsFocused()
     }
 
     @Test
     @Config(qualifiers = "w960dp-h540dp-land-television")
     fun opensStoragesAndComesBackWithDpad() {
         composeTestRule.activityRule.scenario.onActivity { it.leaveTouchMode() }
-        val storages = composeTestRule.onNodeWithText("Storage").performScrollTo()
+        openCategoryWithDpad("Browsing & navigation")
+        val storages = composeTestRule.onNodeWithText("Sidebar").performScrollTo()
         storages.requestFocus()
         composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }
         composeTestRule.waitForIdle()
         // Opened above the settings, in the same activity.
-        composeTestRule.onNodeWithText("Interface").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Browsing & navigation").assertDoesNotExist()
         composeTestRule.onNodeWithContentDescription("Add storage").assertIsDisplayed()
         composeTestRule.activityRule.scenario.onActivity {
             it.onBackPressedDispatcher.onBackPressed()
@@ -159,6 +175,7 @@ class SettingsActivityTest {
         composeTestRule.activityRule.scenario.onActivity { it.leaveTouchMode() }
         // Like after a key press, so that clickables in the dialog window can take focus.
         InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        openCategoryWithDpad("Advanced & system")
         val encoding = composeTestRule.onNodeWithText("Archive file name encoding")
             .performScrollTo()
         encoding.requestFocus()
@@ -178,6 +195,7 @@ class SettingsActivityTest {
         composeTestRule.activityRule.scenario.onActivity { it.leaveTouchMode() }
         // Like after a key press, so that clickables in the dialog window can take focus.
         InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        openCategoryWithDpad("Appearance")
         composeTestRule.onNodeWithText("Theme color").requestFocus()
         composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }
         composeTestRule.waitForIdle()
@@ -186,15 +204,17 @@ class SettingsActivityTest {
 
     @Test
     fun showsSettings() {
-        composeTestRule.onNodeWithText("Interface").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Theme color").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Appearance").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Browsing & navigation").assertIsDisplayed()
         captureScreenRoboImage("build/screenshots/settings.png")
-        composeTestRule.onNodeWithText("Behavior").performScrollTo().assertIsDisplayed()
-        captureScreenRoboImage("build/screenshots/settings_behavior.png")
+        openCategory("Appearance")
+        composeTestRule.onNodeWithText("Theme color").assertIsDisplayed()
+        captureScreenRoboImage("build/screenshots/settings_appearance.png")
     }
 
     @Test
     fun switchUpdatesSetting() {
+        openCategory("Appearance")
         val node = composeTestRule.onNodeWithText("Black night mode")
         node.assertIsOff()
         node.performClick()
@@ -204,6 +224,7 @@ class SettingsActivityTest {
 
     @Test
     fun nightModeMenuUpdatesSetting() {
+        openCategory("Appearance")
         composeTestRule.onNodeWithText("Night mode").performClick()
         composeTestRule.waitForIdle()
         captureScreenRoboImage("build/screenshots/settings_night_mode_menu.png")
@@ -215,6 +236,7 @@ class SettingsActivityTest {
 
     @Test
     fun fileNameEllipsizeMenuUpdatesSetting() {
+        openCategory("Browsing & navigation")
         composeTestRule.onNodeWithText("Display long file name").performScrollTo().performClick()
         composeTestRule.onNodeWithText("Marquee").performClick()
         composeTestRule.waitForIdle()
@@ -223,12 +245,12 @@ class SettingsActivityTest {
 
     @Test
     fun themeColorDialogUpdatesSetting() {
+        openCategory("Appearance")
         composeTestRule.onNodeWithText("Theme color").performClick()
         composeTestRule.onNodeWithText("Other colors").assertIsDisplayed()
         captureScreenRoboImage("build/screenshots/settings_theme_color.png")
         composeTestRule.onNodeWithText("Default").performClick()
         composeTestRule.onNodeWithText("OK").performClick()
-        // The default is red, even where the wallpaper color is available.
-        assertEquals(ThemeColor.MATERIAL_RED, Settings.THEME_COLOR.value)
+        assertEquals(ThemeColor.DYNAMIC, Settings.THEME_COLOR.value)
     }
 }

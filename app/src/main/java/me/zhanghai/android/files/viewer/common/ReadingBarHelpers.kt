@@ -114,7 +114,18 @@ fun attachReadingWebViewInteraction(
         onScrollFractionChange = onScrollFractionChange,
         onBarsVisibilityChange = onBarsVisibilityChange
     )
+    attachReadingGestures(webView, onToggleBars, onTextZoomChange, minZoom, maxZoom)
+}
 
+/** Also used by chapter views whose scrolling is owned by the enclosing reader. */
+@SuppressLint("ClickableViewAccessibility")
+internal fun attachReadingGestures(
+    webView: WebView,
+    onToggleBars: () -> Unit,
+    onTextZoomChange: ((Int) -> Unit)? = null,
+    minZoom: Int = 70,
+    maxZoom: Int = 220
+) {
     var wasScaling = false
     val gestureDetector = GestureDetector(
         webView.context,
